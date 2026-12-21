@@ -1,0 +1,9 @@
+2 files left unchanged
+All checks passed!
+2 files left unchanged
+All checks passed!
+OK plataforma-infra (18 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 20 testes aprovados

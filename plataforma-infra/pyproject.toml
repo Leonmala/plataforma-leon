@@ -1,0 +1,18 @@
+[project]
+name = "plataforma-infra"
+version = "0.0.0"
+description = "Infra da plataforma-leon: portões de execução, compose e verificações"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[tool.uv]
+package = false
+
+# Lint, tipos e testes: configs do portão em plataforma-infra/portoes/python/ (as daqui seriam ignoradas).
