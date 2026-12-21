@@ -1,0 +1,5 @@
+# pasta tipo   (lido pelo regressao.sh; protegido por HASH_PORTOES)
+plataforma-infra python
+plataforma-broker python
+wa-dispositivos node
+perfis-operadores yaml

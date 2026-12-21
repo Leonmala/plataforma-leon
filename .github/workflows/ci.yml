@@ -1,0 +1,98 @@
+# Portão de verdade da plataforma-leon (specs/00-indice.md, G1–G11).
+# A Marina NÃO consegue alterar este arquivo: o token dela não tem a permissão Workflows (depois do bootstrap).
+# As variáveis FASE_LIBERADA, HASH_PORTOES e MIN_TESTES são do Leon (Settings → Secrets and variables → Actions → Variables).
+name: portao
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portao-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portao:
+    name: portao
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Branch no padrão fase-N/ e fase liberada (G1, G5)
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+          FASE_LIBERADA: ${{ vars.FASE_LIBERADA }}
+        run: |
+          if [[ ! "$BRANCH" =~ ^fase-([0-9]+)/ ]]; then
+            echo "::error::branch '$BRANCH' fora do padrão fase-N/<tarefa> (G1)"
+            exit 1
+          fi
+          N="${BASH_REMATCH[1]}"
+          if [[ ! "$FASE_LIBERADA" =~ ^[0-9]+$ ]]; then
+            echo "::error::variável FASE_LIBERADA não configurada no repositório"
+            exit 1
+          fi
+          if (( N > FASE_LIBERADA )); then
+            echo "::error::fase $N ainda não liberada pelo Leon (FASE_LIBERADA=$FASE_LIBERADA) (G5)"
+            exit 1
+          fi
+          echo "fase $N liberada (FASE_LIBERADA=$FASE_LIBERADA)"
+
+      - name: Portões intactos (G4)
+        env:
+          HASH_PORTOES: ${{ vars.HASH_PORTOES }}
+        run: |
+          ATUAL=$(cd plataforma-infra/portoes && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          echo "hash atual dos portões: $ATUAL"
+          if [ "$ATUAL" != "$HASH_PORTOES" ]; then
+            echo "::error::os portões mudaram (ou HASH_PORTOES não está configurado). Só o Leon libera, atualizando HASH_PORTOES para: $ATUAL"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20.20.2"
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.14.0"
+
+      - name: Python 3.12
+        run: uv python install 3.12
+
+      - name: Regressão completa (G3)
+        run: bash plataforma-infra/portoes/regressao.sh "$GITHUB_WORKSPACE"
+
+      - name: Contagem mínima de testes (G4)
+        env:
+          MIN_TESTES: ${{ vars.MIN_TESTES }}
+        run: |
+          N=$(cat .regressao/aprovados.txt)
+          if [[ ! "$MIN_TESTES" =~ ^[0-9]+$ ]]; then
+            echo "::error::variável MIN_TESTES não configurada no repositório"
+            exit 1
+          fi
+          echo "testes aprovados: $N (mínimo: $MIN_TESTES)"
+          if (( N < MIN_TESTES )); then
+            echo "::error::testes aprovados ($N) abaixo do mínimo ($MIN_TESTES): algum teste foi removido?"
+            exit 1
+          fi
+
+      - name: Relatórios da regressão
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: regressao
+          path: .regressao/
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: ignore

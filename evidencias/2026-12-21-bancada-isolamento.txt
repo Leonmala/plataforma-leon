@@ -1,0 +1,13 @@
+# Isolamento da bancada - 2026-12-21 (job isolamento-1, container bancada)
+rc=0 segundos=0
+uid=1000 node=v20.20.2 python3=Python 3.11.2 git=2.39.5
+mem.max=4294967296 cpu.max=200000 100000 pids.max=512
+gateway hermes-agent:8642 -> bloqueado
+webui hermes-webui:8787 -> bloqueado
+hermes-home visivel? nao
+/opt/hermes visivel? nao
+raiz somente leitura? sim
+internet (github) -> 200
+cache gravavel? sim
+variaveis com segredo: 0
+fim

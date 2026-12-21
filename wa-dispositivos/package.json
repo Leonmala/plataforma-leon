@@ -1,0 +1,17 @@
+{
+  "name": "wa-dispositivos",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Arquivador, mensageiro e midia-worker da plataforma-leon (Baileys 7.0.0-rc13 fixado a partir da fase 3)",
+  "type": "module",
+  "engines": {
+    "node": ">=20 <21"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "4.1.12"
+  }
+}

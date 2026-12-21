@@ -1,0 +1,29 @@
+[project]
+name = "plataforma-infra"
+version = "0.0.0"
+description = "Infra da plataforma-leon: portões de execução, compose e verificações"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "mypy>=1.13",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+files = ["tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
