@@ -4,12 +4,15 @@
 #
 # Uso: regressao.sh [raiz]        (padrão: raiz do repositório git)
 # Lê <raiz>/plataforma-infra/portoes/pastas.txt, uma linha "<pasta> <tipo>" por pasta (tipos: python|node|yaml).
-# Roda os mesmos comandos fixos na bancada e no CI. Não confia em Makefile nem em addopts.
-# Saída: <raiz>/.regressao/ (logs e relatórios) e .regressao/aprovados.txt (testes aprovados).
+# Roda os mesmos comandos fixos na bancada e no CI. Não confia em Makefile nem nas configs da pasta:
+# lint, tipos e testes usam as configs de portoes/python e portoes/node (protegidas pelo hash).
+# Saída: <raiz>/.regressao/ (logs e relatórios), aprovados.txt (total) e contagem.txt (por pasta).
 # rc 0 = verde; rc 1 = vermelho (a última linha nomeia as pastas que falharam).
 set -uo pipefail
 export LC_ALL=C
 
+unset PYTEST_ADDOPTS NODE_OPTIONS VIRTUAL_ENV
+PORTOES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RAIZ="$(cd "${1:-$(git rev-parse --show-toplevel)}" && pwd)"
 MANIFESTO="$RAIZ/plataforma-infra/portoes/pastas.txt"
 SAIDA="$RAIZ/.regressao"
@@ -55,9 +58,12 @@ if tipo == "pytest":
     aprovados = total - falhas - pulados
 else:
     d = json.load(open(caminho))
-    falhas = d.get("numFailedTests", 0)
+    total = d.get("numTotalTests", 0)
+    falhas = d.get("numFailedTests", 0) + d.get("numFailedTestSuites", 0)
     pulados = d.get("numPendingTests", 0) + d.get("numTodoTests", 0)
     aprovados = d.get("numPassedTests", 0)
+    if not pulados and aprovados != total:
+        falhas += total - aprovados
 if pulados:
     print(f"proibido: {pulados} teste(s) com skip/todo")
     sys.exit(3)
@@ -76,27 +82,39 @@ somar() {
     return 1
   fi
   total=$((total + n))
+  echo "$pasta $n" >>"$SAIDA/contagem.txt"
   echo "OK $pasta ($n testes)"
 }
 
 roda_python() {
-  local p="$1"
+  local p="$1" alvos=()
+  [ -d "$RAIZ/$p/src" ] && alvos+=(src)
+  [ -d "$RAIZ/$p/tests" ] && alvos+=(tests)
   etapa "$p" "dependencias" uv sync --locked --quiet --python "$PY" || return 0
-  etapa "$p" "ruff" uv run --locked ruff check . || return 0
-  etapa "$p" "formato" uv run --locked ruff format --check . || return 0
-  etapa "$p" "mypy" uv run --locked mypy || return 0
-  etapa "$p" "testes" uv run --locked pytest -o addopts= -p no:cacheprovider -q \
-    --junitxml="$SAIDA/$p.xml" || return 0
+  etapa "$p" "ruff" uv run --locked ruff check --config "$PORTOES/python/ruff.toml" . || return 0
+  etapa "$p" "formato" uv run --locked ruff format --check --config "$PORTOES/python/ruff.toml" . || return 0
+  etapa "$p" "mypy" uv run --locked mypy --config-file "$PORTOES/python/mypy.ini" "${alvos[@]}" || return 0
+  etapa "$p" "testes" env PYTHONPATH="$RAIZ/$p/src" uv run --locked pytest -c "$PORTOES/python/pytest.ini" --rootdir=. \
+    -p no:cacheprovider -q --junitxml="$SAIDA/$p.xml" tests || return 0
   somar "$p" pytest "$SAIDA/$p.xml" || return 0
 }
 
+# As configs protegidas são copiadas para dentro da pasta só durante a regressão
+# (o eslint/vitest resolvem os imports a partir do node_modules da pasta) e removidas no fim.
 roda_node() {
   local p="$1"
+  cp "$PORTOES"/node/portao.* "$RAIZ/$p/"
+  roda_node_etapas "$p"
+  rm -f "$RAIZ/$p"/portao.eslint.config.mjs "$RAIZ/$p"/portao.tsconfig.json "$RAIZ/$p"/portao.vitest.config.mjs
+}
+
+roda_node_etapas() {
+  local p="$1"
   etapa "$p" "dependencias" npm ci --no-audit --no-fund --loglevel=error || return 0
-  etapa "$p" "eslint" npx --no-install eslint . || return 0
-  etapa "$p" "tsc" npx --no-install tsc --noEmit || return 0
-  etapa "$p" "testes" npx --no-install vitest run --reporter=default --reporter=json \
-    --outputFile.json="$SAIDA/$p.json" || return 0
+  etapa "$p" "eslint" npx --no-install eslint --config portao.eslint.config.mjs . || return 0
+  etapa "$p" "tsc" npx --no-install tsc --noEmit -p portao.tsconfig.json || return 0
+  etapa "$p" "testes" npx --no-install vitest run --config portao.vitest.config.mjs \
+    --reporter=default --reporter=json --outputFile.json="$SAIDA/$p.json" || return 0
   somar "$p" vitest "$SAIDA/$p.json" || return 0
 }
 

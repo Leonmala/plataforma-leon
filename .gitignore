@@ -16,3 +16,6 @@ __pycache__/
 .pytest_cache/
 .hypothesis/
 dist/
+
+# configs protegidas copiadas durante a regressão
+/*/portao.*

@@ -15,15 +15,4 @@ dev = [
 [tool.uv]
 package = false
 
-[tool.ruff]
-line-length = 110
-
-[tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
-
-[tool.mypy]
-strict = true
-files = ["tests"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+# Lint, tipos e testes: configs do portão em plataforma-infra/portoes/python/ (as daqui seriam ignoradas).

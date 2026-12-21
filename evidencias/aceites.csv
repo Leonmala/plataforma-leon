@@ -1,7 +1,7 @@
 id,estado,evidencia,data
 A0.1,PENDENTE,,
 A0.2,PENDENTE,,
-A0.3,VERIFIED,evidencias/2026-12-21-toplevel.txt,2026-12-21
+A0.3,CLAIMED,evidencias/2026-12-21-toplevel.txt,2026-12-21
 A0.4,PENDENTE,,
 A0.5,PENDENTE,,
 A0.6,PENDENTE,,
@@ -13,7 +13,7 @@ A0.10,PENDENTE,,
 A0.11,PENDENTE,,
 A0.12,PENDENTE,,
 A0.13,PENDENTE,,
-A0.14,VERIFIED,evidencias/2026-12-21-write-safe-root.txt,2026-12-21
+A0.14,CLAIMED,evidencias/2026-12-21-write-safe-root.txt,2026-12-21
 A0.15,PENDENTE,,
 A0.16,PENDENTE,,
-A0.17,VERIFIED,evidencias/2026-12-21-bancada-isolamento.txt,2026-12-21
+A0.17,CLAIMED,evidencias/2026-12-21-bancada-isolamento.txt,2026-12-21

@@ -4,6 +4,8 @@
 #
 # Uso: portao-fase.sh <N> [aceites.csv]     (padrão: <raiz git>/evidencias/aceites.csv)
 # Formato do registro: id,estado,evidencia,data  (estados: PENDENTE|CLAIMED|VERIFIED|BROKEN)
+# Evidência válida (G5/G7): link de run do CI deste repositório ou prova de host em evidencias/host/.
+# Arquivo escrito pela Marina em outro lugar não conta.
 # rc 0 = a fase N pode começar; rc 1 = bloqueada (lista o que falta); rc 2 = uso inválido.
 set -euo pipefail
 export LC_ALL=C
@@ -26,9 +28,14 @@ fi
 ANT=$((N - 1))
 PREFIXO="A${ANT}."
 total=$(awk -F, -v pre="$PREFIXO" 'NR > 1 && index($1, pre) == 1' "$CSV" | wc -l)
-pendentes=$(awk -F, -v pre="$PREFIXO" \
-  'NR > 1 && index($1, pre) == 1 && ($2 != "VERIFIED" || $3 == "") { printf "  %s (%s%s)\n", $1, $2, ($3 == "" ? ", sem evidência" : "") }' \
-  "$CSV")
+CI_RE='^https://github\.com/Leonmala/plataforma-leon/actions/runs/[0-9]+$'
+HOST_RE='^evidencias/host/[A-Za-z0-9._/-]+$'
+pendentes=$(awk -F, -v pre="$PREFIXO" -v ci="$CI_RE" -v host="$HOST_RE" '
+  NR > 1 && index($1, pre) == 1 {
+    if ($2 != "VERIFIED") { printf "  %s (%s)\n", $1, $2 }
+    else if ($3 == "") { printf "  %s (VERIFIED, sem evidência)\n", $1 }
+    else if ($3 !~ ci && $3 !~ host) { printf "  %s (VERIFIED, evidência inválida: %s)\n", $1, $3 }
+  }' "$CSV")
 
 if [ "$total" -eq 0 ]; then
   echo "BLOQUEADA: nenhum aceite da fase $ANT no registro"
