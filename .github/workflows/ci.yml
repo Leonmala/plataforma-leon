@@ -1,13 +1,14 @@
 # Portão de verdade da plataforma-leon (specs/00-indice.md, G1–G11).
 # Decisão do Leon (2026-12-21): ele não opera o GitHub; a liberação de fase é feita no chat e registrada no relatório.
-# Em PR, este workflow roda via pull_request_target: a versão do CI e dos portões que vale é SEMPRE a do main,
-# nunca a do PR (revisão G10 do PR #2). O código do PR é testado pelo regressao.sh e pelas configs do main.
+# O regressao.sh, o manifesto e as configs de lint/tipos/testes usados aqui vêm do commit BASE (main), não do PR.
+# Risco aceito: este próprio arquivo roda na versão do PR (pull_request_target é bloqueado pelo GitHub em repos
+# públicos desde 2026-12-02 e liberar exigiria o Leon no GitHub). Toda mudança aqui é avisada e vai à revisão G10.
 # Sem segredos no repositório; token do job só leitura; PR de fork recusado antes de qualquer checkout.
 # Actions de terceiros fixadas por SHA de commit.
 name: portao
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
   push:
     branches: [main]
