@@ -108,7 +108,7 @@ def regressao(raiz: Path) -> subprocess.CompletedProcess[str]:
         text=True,
         timeout=TEMPO,
         check=False,
-        env=dict(os.environ),
+        env={k: v for k, v in os.environ.items() if k != "PORTAO_MANIFESTO"},
     )
 
 
@@ -291,3 +291,18 @@ def test_node_config_da_pasta_nao_esconde_testes(base_node: Path, tmp_path: Path
     )
     (n / "tests" / "quebrado.test.ts").write_text(NODE_FALHANDO)
     vermelho_em(regressao(raiz), "pasta-node", "testes")
+
+
+def test_manifesto_confiavel_vale_sobre_o_da_raiz(base_py: Path, tmp_path: Path) -> None:
+    """No CI, o manifesto vem do main (PORTAO_MANIFESTO): tirar uma pasta do manifesto do PR não a esconde."""
+    raiz = copia(base_py, tmp_path / "raiz")
+    confiavel = tmp_path / "pastas-main.txt"
+    confiavel.write_text((raiz / "plataforma-infra" / "portoes" / "pastas.txt").read_text())
+    (raiz / "plataforma-infra" / "portoes" / "pastas.txt").write_text("pasta-yaml yaml\n")
+    (raiz / "pasta-py" / "tests" / "test_quebrado.py").write_text(FALHANDO)
+    env = {k: v for k, v in os.environ.items() if k != "PORTAO_MANIFESTO"}
+    env["PORTAO_MANIFESTO"] = str(confiavel)
+    r = subprocess.run(
+        ["bash", str(SCRIPT), str(raiz)], capture_output=True, text=True, timeout=TEMPO, check=False, env=env
+    )
+    vermelho_em(r, "pasta-py", "testes")
