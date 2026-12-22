@@ -14,7 +14,9 @@ export LC_ALL=C
 unset PYTEST_ADDOPTS NODE_OPTIONS VIRTUAL_ENV
 PORTOES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RAIZ="$(cd "${1:-$(git rev-parse --show-toplevel)}" && pwd)"
-MANIFESTO="$RAIZ/plataforma-infra/portoes/pastas.txt"
+# No CI o manifesto confiável vem do main (PORTAO_MANIFESTO); não passa para os processos filhos.
+MANIFESTO="${PORTAO_MANIFESTO:-$RAIZ/plataforma-infra/portoes/pastas.txt}"
+unset PORTAO_MANIFESTO
 SAIDA="$RAIZ/.regressao"
 PY="3.12"
 PYYAML="pyyaml==6.0.2"
