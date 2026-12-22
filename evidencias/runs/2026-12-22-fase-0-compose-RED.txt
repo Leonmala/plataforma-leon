@@ -1,0 +1,2 @@
+# RED (2026-12-22) bancada job red-compose: tests/test_compose.py antes do compose.yaml existir
+13 errors in 0.22s (FileNotFoundError: plataforma-infra/compose.yaml)

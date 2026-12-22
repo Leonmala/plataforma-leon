@@ -1,0 +1,7 @@
+# GREEN (2026-12-22) bancada job green-compose-2 (portões copiados do main, como no CI)
+OK plataforma-infra (40 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 42 testes aprovados
+docker compose v5.8.1 config -q: OK
