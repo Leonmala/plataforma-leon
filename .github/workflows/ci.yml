@@ -7,8 +7,6 @@
 name: portao
 
 on:
-  pull_request:
-    branches: [main]
   pull_request_target:
     branches: [main]
   push:
