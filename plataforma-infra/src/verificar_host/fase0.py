@@ -607,6 +607,11 @@ class _Verificador:
         for svc, url, modo, deve in casos:
             r = self.exec_(self.ct(svc), [*base, *extras[modo], url], 30)
             passou = r.rc == 0
+            if url.startswith("http://"):
+                # sem CONNECT, a recusa do squid volta como resposta HTTP dele (403) e o curl sai com rc 0
+                # (revisão G10 do PR #5); só conta como passou se a resposta for 2xx/3xx
+                codigo = r.saida.strip()[:3]
+                passou = passou and codigo[:1] in ("2", "3")
             desc = f"{svc} -> {url} [{modo}]"
             if passou == deve:
                 self.reg(aceite, "OK", f"{desc} {'passou' if passou else 'bloqueado'} (rc={r.rc})", rot)

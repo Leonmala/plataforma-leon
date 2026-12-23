@@ -431,9 +431,10 @@ class FakeHost:
         if not any(r.startswith("plataforma_egress-") for r in redes):
             return Resultado(6, "000\ncurl: (6) Could not resolve host: egress-proxy")
         if (svc, host) in m.egress_extra:
-            return Resultado(0, "404")
+            return Resultado(0, "200")
         if "-x" in resto and esquema == "http":
-            return Resultado(56, "403")
+            # sem CONNECT, o squid recusa com uma resposta HTTP 403 dele mesmo: o curl (sem -f) sai com rc 0
+            return Resultado(0, "403")
         if host in PERMITIDOS.get(svc, set()):
             return Resultado(0, "404")
         return Resultado(56, "000\ncurl: (56) CONNECT tunnel failed, response 403")
@@ -725,6 +726,22 @@ def test_a06_internet_direta_falha(mundo: Mundo, tmp_path: Path) -> None:
     mundo.internet_direta.add("arquivador")
     _, texto, _ = executar(mundo, tmp_path)
     assert resumo(texto)["A0.6"] == "FALHOU"
+
+
+def test_a06_recusa_http_do_proxy_com_rc_0_conta_como_bloqueio(mundo: Mundo, tmp_path: Path) -> None:
+    """Revisão G10 (Gemini, PR #5): sem CONNECT o squid responde 403 e o curl sai com rc 0."""
+    rc, texto, _ = executar(mundo, tmp_path)
+    assert rc == 0, texto
+    linhas = [ln for ln in texto.splitlines() if "http://example.com [x]" in ln and ln.startswith("[A0.6]")]
+    assert linhas and all(ln.startswith("[A0.6] OK") and "bloqueado" in ln for ln in linhas), linhas
+
+
+def test_a06_http_via_proxy_que_responde_200_falha(mundo: Mundo, tmp_path: Path) -> None:
+    mundo.egress_extra.add(("broker", "example.com"))
+    _, texto, _ = executar(mundo, tmp_path)
+    assert any(
+        ln.startswith("[A0.6] FALHOU") and "http://example.com [x]" in ln for ln in texto.splitlines()
+    ), texto
 
 
 def test_a06_dominio_permitido_que_nao_passa_falha(mundo: Mundo, tmp_path: Path) -> None:
