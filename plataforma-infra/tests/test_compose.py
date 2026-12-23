@@ -197,6 +197,11 @@ def test_proxy_so_https_e_nega_o_resto(squid: list[str]) -> None:
     assert "http_port 3128" in squid
 
 
+def test_proxy_sem_pinger_icmp(squid: list[str]) -> None:
+    """Sem CAP_NET_RAW o pinger ICMP dá FATAL no cache.log (host, 2026-12-23): desligado."""
+    assert "pinger_enable off" in squid
+
+
 def test_limite_de_processos(servicos: dict[str, dict[str, Any]]) -> None:
     """Um loop que dispara processos não pode esgotar os PIDs do host (revisão G10 do PR #4)."""
     for nome, s in servicos.items():
