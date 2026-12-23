@@ -7,6 +7,7 @@ pelo critério do verificar/fase-0.sh). Aceitar assim, como risco aceito, ou mar
 do Docker (derruba Hermes e WhatsApp por alguns minutos)?
 
 Decisão: aceito com `compose restart`. Sem janela de reinício completo do Docker.
+(A mesma resposta aceitou a pergunta 2, sobre evidência do container da Marina: ver 2026-12-23-evidencia-container-marina.md.)
 Risco aceito: um reinício do daemon Docker (ex.: atualização do host) ainda não foi observado; se algum container não
 voltar sozinho, o sintoma aparece como WhatsApp/Hermes fora do ar até o Leon reiniciar pelo painel.
 Reabrir: o verificar/fase-0.sh tem REINICIAR_DOCKER=1 para quando houver uma janela.

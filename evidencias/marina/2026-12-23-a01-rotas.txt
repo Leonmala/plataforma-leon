@@ -1,7 +1,8 @@
 # A0.1 (fase 0): as 4 rotas de delegação respondem com o modelo certo — 2026-12-23 04:38 UTC (despertador)
 # Fonte: manifesto escrito pelo runtime do Hermes (não é auto-relato do modelo):
 #   /home/hermes/.hermes/profiles/marina/cache/delegation/live/deleg_1236ddae/manifest.json
-# + campo `route` devolvido pelo delegate_task (backend model_map). Esperado (skill marina-dev-workflow):
+# + campo `route` devolvido pelo delegate_task (backend model_map; provider vem desse campo, o manifest só traz o
+#   modelo por tarefa). Esperado (skill marina-dev-workflow):
 #   read=claude-haiku-5-5, code=claude-sonnet-5-5, review1=gemini-3.1-pro-preview, review2=deepseek-v4-pro
 delegation_id: deleg_1236ddae  started 2026-12-23 04:38:32  completed 04:38:36
 rota read    -> route.provider=anthropic route.model=claude-haiku-5-5       manifest.model=claude-haiku-5-5       OK
