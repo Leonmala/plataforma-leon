@@ -1,4 +1,4 @@
-# pasta tipo   (lido pelo regressao.sh; protegido por HASH_PORTOES)
+# pasta tipo   (lido pelo regressao.sh; vem do main no CI)
 plataforma-infra python
 plataforma-broker python
 wa-dispositivos node
