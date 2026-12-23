@@ -196,3 +196,27 @@ def test_proxy_so_https_e_nega_o_resto(squid: list[str]) -> None:
     assert regras[1] == "http_access deny CONNECT !SSL_ports"
     assert regras[-1] == "http_access deny all"
     assert "http_port 3128" in squid
+
+
+def test_limite_de_processos(servicos: dict[str, dict[str, Any]]) -> None:
+    """Um loop que dispara processos não pode esgotar os PIDs do host (revisão G10 do PR #4)."""
+    for nome, s in servicos.items():
+        limite = s.get("pids_limit")
+        assert isinstance(limite, int) and 0 < limite <= 256, nome
+
+
+def test_containers_vazios_sem_shell_nem_interpolacao(servicos: dict[str, dict[str, Any]]) -> None:
+    for nome, s in servicos.items():
+        if nome == "egress-proxy":
+            continue
+        assert s.get("init") is True, nome
+        assert s.get("entrypoint") == ["sleep", "2147483647"], nome
+
+
+def test_sem_volumes_from_nem_volume_disfarcado_de_bind(
+    compose: dict[str, Any], servicos: dict[str, dict[str, Any]]
+) -> None:
+    for nome, s in servicos.items():
+        assert "volumes_from" not in s, nome
+    for nome, v in compose.get("volumes", {}).items():
+        assert not v or not (v.get("driver") or v.get("driver_opts") or v.get("external")), nome

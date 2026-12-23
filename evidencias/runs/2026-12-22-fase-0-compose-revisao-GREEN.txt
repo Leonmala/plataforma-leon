@@ -1,0 +1,2 @@
+# GREEN revisão (2026-12-22) bancada green-compose-rev
+REGRESSAO VERDE: 45 testes aprovados (plataforma-infra 43)
