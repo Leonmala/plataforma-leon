@@ -1,0 +1,9 @@
+38a4bf2 Merge pull request #18 from Leonmala/fase-0/aceites-a02
+fase-0/estados-aceite
+SINTAXE_OK
+bash plataforma-infra/portoes/regressao.sh
+OK plataforma-infra (173 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 175 testes aprovados

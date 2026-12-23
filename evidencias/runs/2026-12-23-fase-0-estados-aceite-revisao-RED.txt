@@ -1,0 +1,17 @@
+e4da9a9 fase-0: portão aceita ACEITO-MARINA e DECISAO-LEON (decisão do Leon 2026-12-23)
+fase-0/estados-aceite
+All checks passed!
+RUFF_OK
+1 file already formatted
+FORMAT_OK
+Success: no issues found in 1 source file
+MYPY_OK
+E       AssertionError: assert 0 == 1
+E       AssertionError: assert 0 == 1
+E       AssertionError: assert 0 == 1
+E       AssertionError: assert 0 == 1
+FAILED tests/test_portao_fase.py::test_verified_de_host_nao_sobe_de_pasta - A...
+FAILED tests/test_portao_fase.py::test_estado_novo_recusa_pasta_intermediaria_que_e_link
+FAILED tests/test_portao_fase.py::test_campo_extra_bloqueia - AssertionError:...
+FAILED tests/test_portao_fase.py::test_data_impossivel_bloqueia - AssertionEr...
+4 failed, 20 passed in 0.19s
