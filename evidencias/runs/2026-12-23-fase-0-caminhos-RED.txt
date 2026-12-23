@@ -1,0 +1,19 @@
+# RED (2026-12-23) bancada job a013-red-1: testes novos da etapa `caminhos` (A0.13) em tests/test_regressao.py; regressao.sh ainda sem a etapa
+# Motivo certo: a regressão das raízes falsas passa direto por dependencias/yaml (não existe etapa `caminhos`), então os casos que esperam
+# "FALHOU <pasta> (caminhos" recebem "OK <pasta>" e o teste de ordem vê "dependencias" como primeira etapa.
+E       AssertionError: ['--- pasta-py: dependencias', '--- pasta-py: ruff', '--- pasta-py: formato', '--- pasta-py: mypy', '--- pasta-py: testes']
+E       AssertionError: OK pasta-py (2 testes)
+E       AssertionError: OK pasta-node (1 testes)
+E       AssertionError: OK pasta-yaml (yaml)   (x14, um por caminho proibido + link simbólico + exceção)
+E       AssertionError: --- pasta-yaml: yaml   (nomes parecidos: a 1ª etapa do log ainda não é `caminhos`)
+FAILED tests/test_regressao.py::test_verde_quando_tudo_passa_e_conta_aprovados
+FAILED tests/test_regressao.py::test_caminho_do_hermes_num_py_deixa_vermelho_com_arquivo_e_linha
+FAILED tests/test_regressao.py::test_caminho_do_hermes_num_ts_deixa_vermelho
+FAILED tests/test_regressao.py::test_cada_caminho_proibido_num_yaml_deixa_vermelho[11 casos parametrizados]
+FAILED tests/test_regressao.py::test_nomes_parecidos_que_nao_sao_caminho_passam
+FAILED tests/test_regressao.py::test_link_simbolico_para_o_hermes_deixa_vermelho
+FAILED tests/test_regressao.py::test_raiz_sem_git_deixa_vermelho
+FAILED tests/test_regressao.py::test_excecao_vale_so_para_o_arquivo_e_o_trecho_listados
+18 failed, 17 passed in 73.29s (0:01:13)
+(passam no RED, como esperado: test_arquivo_nao_versionado_nao_e_varrido e os testes antigos de A0.10/A0.15; o E501 de uma docstring
+ apontado pelo ruff nesse job foi corrigido antes do GREEN)

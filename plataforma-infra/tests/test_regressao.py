@@ -1,14 +1,17 @@
-"""Aceites A0.10 e A0.15: a regressão detecta quebra, nomeia a pasta e não se deixa enganar.
+"""Aceites A0.10, A0.13 e A0.15: a regressão detecta quebra, nomeia a pasta e não se deixa enganar.
 
-Cada teste monta uma raiz falsa em tmp_path com o próprio manifesto `plataforma-infra/portoes/pastas.txt`
-e roda o `regressao.sh` real contra ela. As configurações de lint/tipos/testes vêm de `portoes/` (protegidas
-pelo HASH_PORTOES), nunca da pasta testada: os testes "nao_enfraquece"/"nao_desliga" provam isso.
+Cada teste monta uma raiz falsa em tmp_path (um repositório git) com o próprio manifesto
+`plataforma-infra/portoes/pastas.txt` e roda o `regressao.sh` real contra ela. As configurações de
+lint/tipos/testes vêm de `portoes/` (no CI, da versão do main), nunca da pasta testada: os testes
+"nao_enfraquece"/"nao_desliga" provam isso. A etapa `caminhos` (A0.13) recusa arquivo versionado que cite
+caminho do Hermes ao vivo; os caminhos proibidos aqui são montados em pedaços para este arquivo não casar.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,6 +19,29 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "portoes" / "regressao.sh"
 TEMPO = 900
+GITIGNORE = "node_modules/\n.venv/\n.regressao/\n__pycache__/\n"
+
+# Montados em pedaços: o próprio arquivo de teste também passa pela etapa `caminhos`.
+PROIBIDO = "".join(["/ho", "me/her", "mes/.her", "mes/sessoes"])
+LOG_GW = "".join(["logs/gateway", ".log"])
+OUTROS_PROIBIDOS = [
+    "".join(["HERMES", "_HOME"]),
+    LOG_GW,
+    "".join(["/opt/", "data/x"]),
+    "".join(["/opt/", "hermes/.venv"]),
+    "".join(["~/.", "hermes/config.yaml"]),
+    "".join(["/home/", "hermeswebui/y"]),
+    "".join(["volume hermes", "-home"]),
+    "".join(["webui", "-session/session.sock"]),
+    "".join(["/workspace/.", "bancada/fila"]),
+    "".join(["home/.github", "-token"]),
+]
+PERMITIDOS_PARECIDOS = [
+    "servico: hermes-operadores",
+    "imagem: hermes-agent-falso",
+    "arquivo: .hermesrc",
+    "dir: /home/analista/projeto",
+]
 
 PYPROJECT = """\
 [project]
@@ -98,7 +124,14 @@ def montar(raiz: Path, *, python: bool = True, yaml: bool = True, node: bool = F
     portoes = raiz / "plataforma-infra" / "portoes"
     portoes.mkdir(parents=True)
     (portoes / "pastas.txt").write_text("# pasta tipo\n" + "\n".join(manifesto) + "\n")
+    (raiz / ".gitignore").write_text(GITIGNORE)
+    sh(["git", "init", "-q"], raiz)
+    versionar(raiz)
     return raiz
+
+
+def versionar(raiz: Path) -> None:
+    sh(["git", "add", "-A"], raiz)
 
 
 def regressao(raiz: Path) -> subprocess.CompletedProcess[str]:
@@ -151,6 +184,9 @@ def test_verde_quando_tudo_passa_e_conta_aprovados(base_py: Path, tmp_path: Path
     assert "REGRESSAO VERDE" in r.stdout
     assert aprovados(raiz) == 2
     assert "pasta-py 2" in (raiz / ".regressao" / "contagem.txt").read_text()
+    log = (raiz / ".regressao" / "pasta-py.log").read_text()
+    etapas = [ln for ln in log.splitlines() if ln.startswith("--- ")]
+    assert etapas[:2] == ["--- pasta-py: caminhos", "--- pasta-py: dependencias"], etapas
 
 
 def test_teste_falhando_deixa_vermelho_e_nomeia_a_pasta(base_py: Path, tmp_path: Path) -> None:
@@ -306,3 +342,107 @@ def test_manifesto_confiavel_vale_sobre_o_da_raiz(base_py: Path, tmp_path: Path)
         ["bash", str(SCRIPT), str(raiz)], capture_output=True, text=True, timeout=TEMPO, check=False, env=env
     )
     vermelho_em(r, "pasta-py", "testes")
+
+
+# --- Caminhos do Hermes ao vivo (A0.13) ---
+
+
+@pytest.fixture(scope="module")
+def base_yaml(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return montar(tmp_path_factory.mktemp("base-yaml"), python=False, yaml=True)
+
+
+def test_caminho_do_hermes_num_py_deixa_vermelho_com_arquivo_e_linha(base_py: Path, tmp_path: Path) -> None:
+    raiz = copia(base_py, tmp_path)
+    (raiz / "pasta-py" / "src" / "pacote" / "config.py").write_text(f'BASE = "x"\nPASTA = "{PROIBIDO}"\n')
+    versionar(raiz)
+    r = regressao(raiz)
+    vermelho_em(r, "pasta-py", "caminhos")
+    assert "pasta-py/src/pacote/config.py:2" in r.stdout, r.stdout
+
+
+def test_caminho_do_hermes_num_ts_deixa_vermelho(base_node: Path, tmp_path: Path) -> None:
+    raiz = copia(base_node, tmp_path)
+    (raiz / "pasta-node" / "src").mkdir(exist_ok=True)
+    (raiz / "pasta-node" / "src" / "caminho.ts").write_text(f'export const pasta = "{PROIBIDO}";\n')
+    versionar(raiz)
+    r = regressao(raiz)
+    vermelho_em(r, "pasta-node", "caminhos")
+    assert "pasta-node/src/caminho.ts:1" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("valor", [PROIBIDO, *OUTROS_PROIBIDOS])
+def test_cada_caminho_proibido_num_yaml_deixa_vermelho(base_yaml: Path, tmp_path: Path, valor: str) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    (raiz / "pasta-yaml" / "extra.yaml").write_text(f"nome: x\npasta: '{valor}'\n")
+    versionar(raiz)
+    r = regressao(raiz)
+    vermelho_em(r, "pasta-yaml", "caminhos")
+    assert "pasta-yaml/extra.yaml:2" in r.stdout, r.stdout
+
+
+def test_nomes_parecidos_que_nao_sao_caminho_passam(base_yaml: Path, tmp_path: Path) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    (raiz / "pasta-yaml" / "extra.yaml").write_text("\n".join(PERMITIDOS_PARECIDOS) + "\n")
+    versionar(raiz)
+    r = regressao(raiz)
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = (raiz / ".regressao" / "pasta-yaml.log").read_text()
+    assert log.splitlines()[0] == "--- pasta-yaml: caminhos", log
+
+
+def test_arquivo_nao_versionado_nao_e_varrido(base_yaml: Path, tmp_path: Path) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    (raiz / "pasta-yaml" / "rascunho.yaml").write_text(f"pasta: '{PROIBIDO}'\n")
+    r = regressao(raiz)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_link_simbolico_para_o_hermes_deixa_vermelho(base_yaml: Path, tmp_path: Path) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    (raiz / "pasta-yaml" / "atalho").symlink_to(PROIBIDO)
+    versionar(raiz)
+    r = regressao(raiz)
+    vermelho_em(r, "pasta-yaml", "caminhos")
+    assert "pasta-yaml/atalho" in r.stdout, r.stdout
+
+
+def test_raiz_sem_git_deixa_vermelho(base_yaml: Path, tmp_path: Path) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    shutil.rmtree(raiz / ".git")
+    vermelho_em(regressao(raiz), "pasta-yaml", "caminhos")
+
+
+def test_excecao_vale_so_para_o_arquivo_e_o_trecho_listados(base_yaml: Path, tmp_path: Path) -> None:
+    """A lista de exceções fica ao lado do regressao.sh (no CI, a do main): roda uma cópia do script."""
+    portao = tmp_path / "portao"
+    portao.mkdir()
+    shutil.copy(SCRIPT, portao / "regressao.sh")
+    (portao / "caminhos-permitidos.txt").write_text(
+        "# motivo: exemplo de teste\n" + "pasta-yaml/extra.yaml:" + "".join(["gateway", "[.]log"]) + "\n"
+    )
+    raiz = copia(base_yaml, tmp_path / "raiz")
+    y = raiz / "pasta-yaml"
+    (y / "extra.yaml").write_text(f"arquivo: {LOG_GW}\n")
+    versionar(raiz)
+
+    def roda() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(portao / "regressao.sh"), str(raiz)],
+            capture_output=True,
+            text=True,
+            timeout=TEMPO,
+            check=False,
+            env={k: v for k, v in os.environ.items() if k != "PORTAO_MANIFESTO"},
+        )
+
+    r = roda()
+    assert r.returncode == 0, r.stdout + r.stderr
+    (y / "extra.yaml").write_text(f"arquivo: {LOG_GW}\noutro: '{PROIBIDO}'\n")
+    (y / "outro.yaml").write_text(f"arquivo: {LOG_GW}\n")
+    versionar(raiz)
+    r = roda()
+    vermelho_em(r, "pasta-yaml", "caminhos")
+    assert "pasta-yaml/extra.yaml:2" in r.stdout, r.stdout
+    assert "pasta-yaml/outro.yaml:1" in r.stdout, r.stdout
+    assert "pasta-yaml/extra.yaml:1" not in r.stdout, r.stdout

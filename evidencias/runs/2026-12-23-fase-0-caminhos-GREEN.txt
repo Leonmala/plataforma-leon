@@ -1,0 +1,18 @@
+# GREEN (2026-12-23) bancada: etapa `caminhos` no regressao.sh (antes de dependencias/yaml, só arquivos versionados) + portoes/caminhos-permitidos.txt vazio
+## job a013-green-1: só tests/test_regressao.py com as configs protegidas
+SINTAXE_OK   (bash -n regressao.sh)
+All checks passed!   (ruff)
+1 file already formatted   (ruff format --check)
+Success: no issues found in 1 source file   (mypy strict)
+35 passed in 45.75s
+## job a013-full-1: regressao.sh completa no repositório (job-base.sh)
+OK plataforma-infra (157 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 159 testes aprovados
+## 1ª linha de cada log de pasta: a etapa `caminhos` rodou nas 4 pastas reais sem exceções
+--- plataforma-infra: caminhos  -> nenhum caminho do Hermes ao vivo em plataforma-infra (21 arquivos versionados)
+--- plataforma-broker: caminhos -> nenhum caminho do Hermes ao vivo em plataforma-broker (4)
+--- wa-dispositivos: caminhos   -> nenhum caminho do Hermes ao vivo em wa-dispositivos (5)
+--- perfis-operadores: caminhos -> nenhum caminho do Hermes ao vivo em perfis-operadores (1)
