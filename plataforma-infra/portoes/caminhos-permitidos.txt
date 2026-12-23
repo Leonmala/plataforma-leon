@@ -1,0 +1,4 @@
+# Exceções da etapa `caminhos` do regressao.sh (aceite A0.13). Protegido: no CI vale a versão do main.
+# Formato: uma linha "<arquivo relativo à raiz do repo>:<regex ERE>", testada contra o trecho que casou.
+# Cada exceção precisa de um comentário (#) com o motivo na linha de cima e passa pela revisão G10.
+# Vazio de propósito: nenhum arquivo da plataforma precisa citar caminho do Hermes ao vivo.

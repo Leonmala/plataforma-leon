@@ -1,0 +1,14 @@
+# GREEN (2026-12-23) bancada job a013-green-2: correções da revisão G10 rodada 1 (grep -a, fronteiras F_INI/F_FIM, /home/hermeswebui explícito, hermes[-_]?home, webui-session(-bridge)?, 1 vez por linha, CRLF nas exceções, nome do .arquivos sem '/')
+SINTAXE_OK   (bash -n regressao.sh)
+All checks passed!   (ruff)  /  1 file already formatted  /  Success: no issues found in 1 source file (mypy strict)
+41 passed in 49.53s   (tests/test_regressao.py)
+## regressao.sh completa no repositório
+OK plataforma-infra (163 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 165 testes aprovados
+--- plataforma-infra: caminhos  -> nenhum caminho do Hermes ao vivo em plataforma-infra
+--- plataforma-broker: caminhos -> nenhum caminho do Hermes ao vivo em plataforma-broker
+--- wa-dispositivos: caminhos   -> nenhum caminho do Hermes ao vivo em wa-dispositivos
+--- perfis-operadores: caminhos -> nenhum caminho do Hermes ao vivo em perfis-operadores
