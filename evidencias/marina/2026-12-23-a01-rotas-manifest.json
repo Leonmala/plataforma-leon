@@ -1,0 +1,42 @@
+{
+  "delegation_id": "deleg_1236ddae",
+  "started": "2026-12-23 04:38:32",
+  "task_count": 4,
+  "model": "claude-haiku-5-5",
+  "provider": null,
+  "tasks": [
+    {
+      "index": 0,
+      "goal": "Responda apenas com o nome exato do seu modelo, sem usar ferramentas. Prova A0.1 rota read.",
+      "log": "/home/hermes/.hermes/profiles/marina/cache/delegation/live/deleg_1236ddae/task-0.log",
+      "status": "completed",
+      "exit_reason": "completed",
+      "model": "claude-haiku-5-5"
+    },
+    {
+      "index": 1,
+      "goal": "Responda apenas com o nome exato do seu modelo, sem usar ferramentas. Prova A0.1 rota code.",
+      "log": "/home/hermes/.hermes/profiles/marina/cache/delegation/live/deleg_1236ddae/task-1.log",
+      "status": "completed",
+      "exit_reason": "completed",
+      "model": "claude-sonnet-5-5"
+    },
+    {
+      "index": 2,
+      "goal": "Responda apenas com o nome exato do seu modelo, sem usar ferramentas. Prova A0.1 rota review1.",
+      "log": "/home/hermes/.hermes/profiles/marina/cache/delegation/live/deleg_1236ddae/task-2.log",
+      "status": "completed",
+      "exit_reason": "completed",
+      "model": "gemini-3.1-pro-preview"
+    },
+    {
+      "index": 3,
+      "goal": "Responda apenas com o nome exato do seu modelo, sem usar ferramentas. Prova A0.1 rota review2.",
+      "log": "/home/hermes/.hermes/profiles/marina/cache/delegation/live/deleg_1236ddae/task-3.log",
+      "status": "completed",
+      "exit_reason": "completed",
+      "model": "deepseek-v4-pro"
+    }
+  ],
+  "completed": "2026-12-23 04:38:36"
+}

@@ -1,0 +1,14 @@
+# A0.1 (fase 0): as 4 rotas de delegação respondem com o modelo certo — 2026-12-23 04:38 UTC (despertador)
+# Fonte: manifesto escrito pelo runtime do Hermes (não é auto-relato do modelo):
+#   /home/hermes/.hermes/profiles/marina/cache/delegation/live/deleg_1236ddae/manifest.json
+# + campo `route` devolvido pelo delegate_task (backend model_map). Esperado (skill marina-dev-workflow):
+#   read=claude-haiku-5-5, code=claude-sonnet-5-5, review1=gemini-3.1-pro-preview, review2=deepseek-v4-pro
+delegation_id: deleg_1236ddae  started 2026-12-23 04:38:32  completed 04:38:36
+rota read    -> route.provider=anthropic route.model=claude-haiku-5-5       manifest.model=claude-haiku-5-5       OK
+rota code    -> route.provider=anthropic route.model=claude-sonnet-5-5      manifest.model=claude-sonnet-5-5      OK
+rota review1 -> route.provider=gemini    route.model=gemini-3.1-pro-preview manifest.model=gemini-3.1-pro-preview OK
+rota review2 -> route.provider=deepseek  route.model=deepseek-v4-pro        manifest.model=deepseek-v4-pro        OK
+# Uso real no mesmo dia: revisões G10 dos PRs #15/#17/#18 (deleg_cd65ce28, deleg_39f77cea, deleg_141ddacd,
+# deleg_f13fd704) com route gemini-3.1-pro-preview / deepseek-v4-pro.
+# Tipo de evidência: fato do container da Marina (não é link do CI nem evidencias/host/).
+# 2026-12-23: o Leon aceitou esse tipo de evidência ("aceito ambos") -> A0.1 = ACEITO-MARINA no aceites.csv.
