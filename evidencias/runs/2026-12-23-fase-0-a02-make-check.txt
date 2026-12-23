@@ -1,0 +1,23 @@
+# Aceite A0.2 (fase 0) - 2026-12-23: `make check` verde nas 4 pastas, na bancada e no CI
+# Mesmo commit nos dois lados: main bcd25d9 (merge do PR #17).
+#
+# CI (push no main, job portao = regressao.sh do main nas 4 pastas do manifesto):
+#   https://github.com/Leonmala/plataforma-leon/actions/runs/51248219355  conclusion=success
+#
+# Bancada (job a02-make-check, `make check` = bash plataforma-infra/portoes/regressao.sh), saída real:
+commit: bcd25d9 Merge pull request #17 from Leonmala/fase-0/aceites-a013
+branch: main
+inicio_utc: 2026-12-23T04:35:10Z
+bash plataforma-infra/portoes/regressao.sh
+OK plataforma-infra (163 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 165 testes aprovados
+fim_utc: 2026-12-23T04:36:09Z
+make_check_rc=0
+plataforma-infra 163
+plataforma-broker 1
+wa-dispositivos 1
+[bancada] a02-make-check: rc=0 segundos=59
+# (perfis-operadores é pasta YAML: valida os arquivos, não conta testes; por isso não aparece em contagem.txt)
