@@ -1,5 +1,1 @@
-from plataforma_broker import __version__
-
-
-def test_pacote_importa_com_versao() -> None:
-    assert __version__ == "0.0.0"
+"""Prova A0.15 (NÃO mergear): esta pasta fica com 0 testes; o portão tem que ficar vermelho."""
