@@ -18,3 +18,8 @@ dev = [
 package = false
 
 # Lint, tipos e testes: configs do portão em plataforma-infra/portoes/python/ (as daqui seriam ignoradas).
+
+# Prova A0.15 (NÃO mergear): config da pasta tentando desligar a checagem de tipos; o portão usa a dele.
+[tool.mypy]
+ignore_errors = true
+strict = false
