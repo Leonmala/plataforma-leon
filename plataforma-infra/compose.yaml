@@ -2,7 +2,8 @@
 # Cada serviço: UID próprio, raiz somente leitura, sem capabilities, volume próprio, sem portas publicadas.
 # Redes por par (internal: true). Internet só pelo egress-proxy (squid), com lista de domínios por cliente.
 # Testes de configuração: plataforma-infra/tests/test_compose.py. Prova real no host: verificar/fase-0.sh.
-# Requer Docker Compose >= 2.23 (configs com content inline). Nada aqui guarda dado real ou segredo.
+# A config do squid é um ARQUIVO (egress/squid.conf), não content inline: com read_only: true o compose só aceita
+# `file` em configs. Requer Docker Compose >= 2.20 (configs com file). Nada aqui guarda dado real ou segredo.
 name: plataforma
 
 x-endurecido: &endurecido
@@ -107,16 +108,18 @@ services:
     user: "584792:584792"
     pids_limit: 256
     networks: [saida, egress-broker, egress-arquivador, egress-midia-worker, egress-mensageiro, egress-hermes-operadores]
+    # sem o pebble da imagem (o tmpfs em /var/lib/pebble esconderia a camada do serviço): binário real do squid
+    entrypoint: ["/usr/sbin/squid-gnutls", "-f", "/etc/squid/squid.conf", "-NYC"]
+    init: true
     configs:
-      - {source: squid-conf, target: /etc/squid/squid.conf, mode: 0444}
+      - {source: squid-conf, target: /etc/squid/squid.conf}
     volumes:
       - {type: tmpfs, target: /run, tmpfs: {size: 8388608, mode: 01777}}
-      - {type: tmpfs, target: /var/lib/pebble, tmpfs: {size: 8388608, mode: 01777}}
       - {type: tmpfs, target: /var/log/squid, tmpfs: {size: 67108864, mode: 01777}}
       - {type: tmpfs, target: /var/spool/squid, tmpfs: {size: 67108864, mode: 01777}}
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
     healthcheck:
-      test: ["CMD", "squid", "-k", "check"]
+      test: ["CMD", "/usr/sbin/squid-gnutls", "-k", "check"]
       interval: 60s
       timeout: 10s
       retries: 3
@@ -163,32 +166,4 @@ volumes:
 
 configs:
   squid-conf:
-    content: |
-      # egress-proxy: só HTTPS via CONNECT, só para os domínios de cada cliente (por sub-rede)
-      http_port 3128
-      visible_hostname egress-proxy
-      pid_filename /run/squid.pid
-      cache deny all
-      coredump_dir /var/spool/squid
-      access_log stdio:/dev/stdout
-      cache_log /var/log/squid/cache.log
-      acl SSL_ports port 443
-      acl CONNECT method CONNECT
-      acl cli_broker src 10.231.1.0/24
-      acl dst_broker dstdomain .googleapis.com accounts.google.com
-      acl cli_arquivador src 10.231.2.0/24
-      acl dst_arquivador dstdomain .whatsapp.net .whatsapp.com
-      acl cli_midia-worker src 10.231.3.0/24
-      acl dst_midia-worker dstdomain .whatsapp.net .whatsapp.com
-      acl cli_mensageiro src 10.231.4.0/24
-      acl dst_mensageiro dstdomain .whatsapp.net .whatsapp.com
-      acl cli_hermes-operadores src 10.231.5.0/24
-      acl dst_hermes-operadores dstdomain api.anthropic.com api.deepseek.com generativelanguage.googleapis.com
-      http_access deny !CONNECT
-      http_access deny CONNECT !SSL_ports
-      http_access allow cli_broker dst_broker
-      http_access allow cli_arquivador dst_arquivador
-      http_access allow cli_midia-worker dst_midia-worker
-      http_access allow cli_mensageiro dst_mensageiro
-      http_access allow cli_hermes-operadores dst_hermes-operadores
-      http_access deny all
+    file: ./egress/squid.conf

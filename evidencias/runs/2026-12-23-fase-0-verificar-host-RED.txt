@@ -1,0 +1,11 @@
+# RED (2026-12-23) bancada job fase0-t4-red1: testes novos de compose/fase0.py/fase-0.sh escritos; fase0.py só com stubs (NotImplementedError), fase-0.sh com 'exit 99', compose.yaml ainda sem as correções
+FAILED tests/test_compose.py::test_config_do_squid_e_arquivo_e_o_arquivo_existe
+FAILED tests/test_compose.py::test_proxy_usa_o_binario_squid_gnutls - KeyError
+FAILED tests/test_compose.py::test_proxy_sem_tmpfs_do_pebble_e_com_init - AssertionError
+ERROR tests/test_compose.py::test_squid_repete_max_filedescriptors - KeyError: 'file'
+ERROR tests/test_compose.py::test_proxy_dominios_por_cliente / test_proxy_subrede_bate_com_a_rede / test_proxy_so_https_e_nega_o_resto - KeyError: 'file' (fixture squid agora lê o arquivo; o compose ainda tem content)
+FAILED tests/test_fase0_sh.py::test_exige_root_e_nao_baixa_nada (e mais 8 em test_fase0_sh.py) - AssertionError (fase-0.sh = exit 99)
+FAILED tests/test_verificar_fase0.py::test_tudo_certo_sem_reiniciar_docker (e mais ~70 em test_verificar_fase0.py) - NotImplementedError (src/verificar_host/fase0.py: verificar/main/HostReal)
+src/verificar_host/fase0.py:44: NotImplementedError
+89 failed, 43 passed, 4 errors in 49.00s
+(os testes antigos de test_compose/test_portao_fase/test_regressao que não dependem da config do squid continuam passando; passam também test_sintaxe_bash e o teste de compatibilidade py3.8 sobre os stubs)

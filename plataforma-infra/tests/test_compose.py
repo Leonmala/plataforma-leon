@@ -65,9 +65,8 @@ def servicos(compose: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 @pytest.fixture(scope="module")
 def squid(compose: dict[str, Any]) -> list[str]:
-    conteudo = compose["configs"]["squid-conf"]["content"]
-    assert isinstance(conteudo, str)
-    linhas = [ln.strip() for ln in conteudo.splitlines()]
+    arquivo = COMPOSE.parent / compose["configs"]["squid-conf"]["file"]
+    linhas = [ln.strip() for ln in arquivo.read_text().splitlines()]
     return [ln for ln in linhas if ln and not ln.startswith("#")]
 
 
@@ -220,3 +219,35 @@ def test_sem_volumes_from_nem_volume_disfarcado_de_bind(
         assert "volumes_from" not in s, nome
     for nome, v in compose.get("volumes", {}).items():
         assert not v or not (v.get("driver") or v.get("driver_opts") or v.get("external")), nome
+
+
+SQUID_BIN = "/usr/sbin/squid-gnutls"
+
+
+def test_config_do_squid_e_arquivo_e_o_arquivo_existe(
+    compose: dict[str, Any], servicos: dict[str, dict[str, Any]]
+) -> None:
+    """read_only: true + configs.content é recusado pelo compose: só `file` é aceito (achado da tarefa 4)."""
+    assert compose["configs"]["squid-conf"] == {"file": "./egress/squid.conf"}
+    assert (COMPOSE.parent / "egress" / "squid.conf").is_file()
+    montagens = servicos["egress-proxy"]["configs"]
+    assert montagens == [{"source": "squid-conf", "target": "/etc/squid/squid.conf"}]
+
+
+def test_proxy_usa_o_binario_squid_gnutls(servicos: dict[str, dict[str, Any]]) -> None:
+    """A imagem não tem `squid` no PATH nem pebble utilizável com o tmpfs: entrypoint e healthcheck diretos"""
+    proxy = servicos["egress-proxy"]
+    assert proxy["entrypoint"] == [SQUID_BIN, "-f", "/etc/squid/squid.conf", "-NYC"]
+    assert proxy["healthcheck"]["test"] == ["CMD", SQUID_BIN, "-k", "check"]
+
+
+def test_proxy_sem_tmpfs_do_pebble_e_com_init(servicos: dict[str, dict[str, Any]]) -> None:
+    proxy = servicos["egress-proxy"]
+    alvos = {v["target"] for v in proxy["volumes"]}
+    assert "/var/lib/pebble" not in alvos
+    assert {"/run", "/var/log/squid", "/var/spool/squid", "/tmp"} <= alvos
+    assert proxy.get("init") is True
+
+
+def test_squid_repete_max_filedescriptors(squid: list[str]) -> None:
+    assert "max_filedescriptors 1024" in squid
