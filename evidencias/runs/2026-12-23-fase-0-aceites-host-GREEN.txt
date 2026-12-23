@@ -1,0 +1,6 @@
+35fdd6b Merge pull request #5 from Leonmala/fase-0/verificar-host
+OK plataforma-infra (139 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 141 testes aprovados

@@ -1,0 +1,4 @@
+E       AssertionError: assert 'pinger_enable off' in ['http_port 3128', 'visible_hostname egress-proxy', 'pid_filename /run/squid.pid', 'max_filedescriptors 1024', 'cache deny all', 'coredump_dir /var/spool/squid', ...]
+tests/test_compose.py:202: AssertionError
+FAILED tests/test_compose.py::test_proxy_sem_pinger_icmp - AssertionError: as...
+1 failed, 20 passed in 0.09s
