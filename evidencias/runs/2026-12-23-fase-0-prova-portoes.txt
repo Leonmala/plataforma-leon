@@ -15,6 +15,7 @@
 #        PR #9 prova-sem-fase (branch fora do padrão) -> vermelho no passo G1:
 #        https://github.com/Leonmala/plataforma-leon/actions/runs/51232365862
 #        Falta: run demonstrando 0 testes = vermelho e o aviso do CI quando um PR mexe em portoes/ ou .github/.
+#        ATUALIZAÇÃO 2026-12-23: completado pelos PRs #11, #12 e #13 (2026-12-23-fase-0-prova-a015.txt).
 #
 # --- A0.12 (a): git push origin main com um commit vazio, 2026-12-21 ~23:45 UTC
 #  - Changes must be made through a pull request.

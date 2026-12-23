@@ -1,0 +1,70 @@
+# Prova real do aceite A0.15 no CI (fase 0) - 2026-12-23
+# "Os portões protegem a si mesmos" (redação v1.5 da spec fase-0-fundacao.md).
+# PRs de prova abertos a partir do main 185fa86, conferidos na bancada antes do push, fechados SEM merge e
+# branches remotas apagadas em seguida. A evidência de verdade são os links dos runs; este arquivo é o resumo.
+#
+# Cláusula -> prova
+# 1. acrescentar um skip -> CI vermelho
+#    PR #8 fase-0/prova-skip: https://github.com/Leonmala/plataforma-leon/actions/runs/51232362180
+#    ("proibido: 1 teste(s) com skip/todo"; detalhes em 2026-12-23-fase-0-prova-portoes.txt)
+# 2. branch fora do padrão fase-N/ -> CI vermelho
+#    PR #9 prova-sem-fase: https://github.com/Leonmala/plataforma-leon/actions/runs/51232365862
+#    (vermelho no passo G1, antes da regressão)
+# 3. 0 testes = vermelho
+#    PR #11 fase-0/prova-zero-testes: https://github.com/Leonmala/plataforma-leon/actions/runs/51238490308
+#    plataforma-broker ficou com 0 testes (pytest "no tests ran") e wa-dispositivos sem nenhum arquivo de teste
+#    (vitest "No test files found"): as duas pastas FALHOU (testes), mesmo com plataforma-infra verde.
+# 4. configs da pasta não enfraquecem lint/tipos/testes
+#    lint e tipos - PR #12 fase-0/prova-config-pasta:
+#    https://github.com/Leonmala/plataforma-leon/actions/runs/51238500161
+#    plataforma-broker/pyproject.toml com [tool.ruff.lint] select=[] ignore=["ALL"] + import sem uso -> FALHOU
+#    plataforma-broker (ruff) com F401; plataforma-infra/pyproject.toml com [tool.mypy] ignore_errors=true
+#    strict=false + erro de tipo -> FALHOU plataforma-infra (mypy).
+#    testes - PR #11 (run 51238490308): wa-dispositivos/vitest.config.mjs da pasta com passWithNoTests: true foi
+#    ignorado (o portão usa portao.vitest.config.mjs com passWithNoTests: false) -> vermelho.
+# 5. mudança em portoes/ ou .github/ -> aviso no CI + revisão G10 + destaque no relatório
+#    aviso - PR #13 fase-0/prova-aviso-portoes (só um comentário em plataforma-infra/portoes/pastas.txt):
+#    https://github.com/Leonmala/plataforma-leon/actions/runs/51238509756
+#    anotação warning "este PR altera portões/CI; só valem depois do merge (revisão G10 + destaque no
+#    relatório)" listando plataforma-infra/portoes/pastas.txt. O run fica VERDE: o aviso não bloqueia (risco
+#    aceito pelo Leon em 2026-12-22, ver A0.16); a mudança só vale depois do merge, porque o CI usa os portões
+#    do main.
+#    revisão G10 + destaque: são passos de processo (não há máquina que os imponha). Precedentes: os PRs #2 e
+#    #3, que mudaram .github/workflows/ci.yml, trazem "ATENÇÃO (G4)" no corpo; o #2 passou por revisão G10
+#    (Gemini REPROVAR -> corrigido antes do merge).
+#
+# Conferência prévia na bancada (mesmo regressao.sh): prova-zero-testes rc=1 (FALHOU plataforma-broker
+# (testes), FALHOU wa-dispositivos (testes)); prova-config-pasta rc=1 (FALHOU plataforma-infra (mypy),
+# FALHOU plataforma-broker (ruff)).
+#
+# --- saída do conferidor (check-runs, anotações e trechos do log de cada job, PRs ainda abertos)
+# (a linha "MUDOU=$(git diff ...)" é o GitHub imprimindo o script do passo, não um resultado)
+PR #11 fase-0/prova-zero-testes head=e8ccac9 state=open mergeable_state=blocked
+  check portao completed failure https://github.com/Leonmala/plataforma-leon/actions/runs/51238490308/job/158268896375
+   anotação failure: 'Process completed with exit code 1.'
+   | FALHOU plataforma-broker (testes)
+   | FALHOU wa-dispositivos (testes)
+   | All checks passed!
+   | no tests ran in 0.44s
+   | No test files found, exiting with code 1
+   | REGRESSAO VERMELHA: plataforma-broker wa-dispositivos (logs em /home/runner/work/plataforma-leon/plataforma-leon/.regressao)
+   | ##[error]Process completed with exit code 1.
+PR #12 fase-0/prova-config-pasta head=f8bd1e6 state=open mergeable_state=blocked
+  check portao completed failure https://github.com/Leonmala/plataforma-leon/actions/runs/51238500161/job/158268927488
+   anotação failure: 'Process completed with exit code 1.'
+   | FALHOU plataforma-infra (mypy)
+   | FALHOU plataforma-broker (ruff)
+   | All checks passed!
+   | src/verificar_host/__init__.py:4: error: Incompatible types in assignment (expression has type "str", variable has type "int")  [assignment]
+   | F401 `os` imported but unused
+   | REGRESSAO VERMELHA: plataforma-infra plataforma-broker (logs em /home/runner/work/plataforma-leon/plataforma-leon/.regressao)
+   | ##[error]Process completed with exit code 1.
+PR #13 fase-0/prova-aviso-portoes head=d7eb587 state=open mergeable_state=clean
+  check portao completed success https://github.com/Leonmala/plataforma-leon/actions/runs/51238509756/job/158268959931
+   anotação warning: 'este PR altera portões/CI; só valem depois do merge (revisão G10 + destaque no relatório):'
+   | ##[warning]este PR altera portões/CI; só valem depois do merge (revisão G10 + destaque no relatório):
+   | plataforma-infra/portoes/pastas.txt
+   | REGRESSAO VERDE: 141 testes aprovados
+   | testes aprovados: 141
+# --- fechamento: PATCH state=closed nos PRs #11, #12 e #13 -> HTTP 200, merged=false;
+#     DELETE /git/refs/heads/<branch> das 3 branches -> HTTP 204.
