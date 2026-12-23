@@ -1,0 +1,8 @@
+# RED (2026-12-23) bancada job a013-red-2: testes novos da revisão G10 (Gemini 3.1 Pro + DeepSeek V4 Pro, rodada 1) com o regressao.sh ainda sem as correções
+# Achados cobertos: arquivo binário pulado (-I), padrões sem fronteira (falso positivo), hermeshome sem separador, contagem duplicada na mesma linha, exceção em CRLF.
+FAILED tests/test_regressao.py::test_cada_caminho_proibido_num_yaml_deixa_vermelho[hermeshome]        (OK pasta-yaml: padrão só tinha hermes_home/hermes-home)
+FAILED tests/test_regressao.py::test_nomes_parecidos_que_nao_sao_caminho_passam                       (FALHOU pasta-yaml (caminhos): /opt/database, hermes-homepage... casavam)
+FAILED tests/test_regressao.py::test_arquivo_binario_versionado_tambem_e_varrido                      (OK pasta-yaml: grep -I pulava o binário)
+FAILED tests/test_regressao.py::test_mesma_linha_conta_uma_vez                                        (assert 3 == 1: a linha aparecia 3 vezes)
+FAILED tests/test_regressao.py::test_excecao_vale_so_para_o_arquivo_e_o_trecho_listados               (FALHOU pasta-yaml (caminhos): exceção em CRLF não valia)
+5 failed, 36 passed in 51.18s

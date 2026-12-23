@@ -33,14 +33,25 @@ OUTROS_PROIBIDOS = [
     "".join(["/home/", "hermeswebui/y"]),
     "".join(["volume hermes", "-home"]),
     "".join(["webui", "-session/session.sock"]),
+    "".join(["webui", "-session-bridge/api"]),
     "".join(["/workspace/.", "bancada/fila"]),
     "".join(["home/.github", "-token"]),
+    "".join(["hermes", "home"]),
+    "".join(["MEU_HERMES", "_HOME"]),
+    "".join(["logs/gateway", ".log.1"]),
 ]
 PERMITIDOS_PARECIDOS = [
     "servico: hermes-operadores",
     "imagem: hermes-agent-falso",
     "arquivo: .hermesrc",
     "dir: /home/analista/projeto",
+    "dir: /home/hermesilva/x",
+    "dir: /opt/database",
+    "dir: /opt/hermeszinho",
+    "url: https://hermes-homepage.example.com",
+    "rotacao: gateway.logrotate",
+    "id: minha-webui-sessionx",
+    "arquivo: my.github-token-file",
 ]
 
 PYPROJECT = """\
@@ -398,6 +409,25 @@ def test_arquivo_nao_versionado_nao_e_varrido(base_yaml: Path, tmp_path: Path) -
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def test_arquivo_binario_versionado_tambem_e_varrido(base_yaml: Path, tmp_path: Path) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    (raiz / "pasta-yaml" / "dados.bin").write_bytes(b"\x00\x01cabecalho\x00" + PROIBIDO.encode() + b"\x00")
+    versionar(raiz)
+    r = regressao(raiz)
+    vermelho_em(r, "pasta-yaml", "caminhos")
+    assert "pasta-yaml/dados.bin:1" in r.stdout, r.stdout
+
+
+def test_mesma_linha_conta_uma_vez(base_yaml: Path, tmp_path: Path) -> None:
+    raiz = copia(base_yaml, tmp_path)
+    (raiz / "pasta-yaml" / "extra.yaml").write_text(f"pasta: '{PROIBIDO} {LOG_GW}'\n")
+    versionar(raiz)
+    r = regressao(raiz)
+    vermelho_em(r, "pasta-yaml", "caminhos")
+    assert r.stdout.count("pasta-yaml/extra.yaml:1") == 1, r.stdout
+    assert "1 linha(s) com caminho do Hermes ao vivo" in r.stdout, r.stdout
+
+
 def test_link_simbolico_para_o_hermes_deixa_vermelho(base_yaml: Path, tmp_path: Path) -> None:
     raiz = copia(base_yaml, tmp_path)
     (raiz / "pasta-yaml" / "atalho").symlink_to(PROIBIDO)
@@ -418,8 +448,9 @@ def test_excecao_vale_so_para_o_arquivo_e_o_trecho_listados(base_yaml: Path, tmp
     portao = tmp_path / "portao"
     portao.mkdir()
     shutil.copy(SCRIPT, portao / "regressao.sh")
+    # CRLF de propósito: um arquivo salvo no Windows não pode anular a exceção.
     (portao / "caminhos-permitidos.txt").write_text(
-        "# motivo: exemplo de teste\n" + "pasta-yaml/extra.yaml:" + "".join(["gateway", "[.]log"]) + "\n"
+        "# motivo: exemplo de teste\r\n" + "pasta-yaml/extra.yaml:" + "".join(["gateway", "[.]log"]) + "\r\n"
     )
     raiz = copia(base_yaml, tmp_path / "raiz")
     y = raiz / "pasta-yaml"

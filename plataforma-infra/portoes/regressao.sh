@@ -25,9 +25,14 @@ PYYAML="pyyaml==6.0.2"
 # gateway, sessões, token, fila da bancada). Defesa em profundidade: a bancada já não monta o hermes-home.
 # No CI os padrões e as exceções vêm do main (este script e portoes/ são extraídos do commit BASE).
 # Limite conhecido: caminho montado em pedaços no código não é pego (a barreira real é o isolamento da bancada).
-PROIBIDOS='/home/hermes|/opt/data|/opt/hermes|\.hermes([^[:alnum:]_-]|$)|hermes_home|hermes-home|webui-session|gateway\.log|\.github-token|/workspace/\.bancada'
-# Exceções: uma linha "<arquivo relativo à raiz>:<regex ERE>", testada contra o trecho que casou; motivo em
-# comentário (#) na linha de cima. Sem arquivo = sem exceções.
+# Fronteiras (F_INI/F_FIM) evitam falso positivo em nomes parecidos (/opt/database, hermes-homepage, gateway.logrotate).
+F_INI='(^|[^[:alnum:]])'
+F_FIM='([^[:alnum:]_-]|$)'
+PROIBIDOS="/home/hermes(webui)?$F_FIM|/opt/data$F_FIM|/opt/hermes$F_FIM|\\.hermes$F_FIM|${F_INI}hermes[-_]?home$F_FIM"
+PROIBIDOS+="|${F_INI}webui-session(-bridge)?$F_FIM|${F_INI}gateway\\.log$F_FIM|\\.github-token$F_FIM|/workspace/\\.bancada$F_FIM"
+# Exceções: uma linha "<arquivo relativo à raiz>:<regex ERE>" (o arquivo vai até o 1º ':'; a regex pode ter ':'),
+# testada contra o trecho que casou; motivo em comentário (#) na linha de cima. CRLF tolerado. Sem arquivo = sem
+# exceções.
 PERMITIDOS="$PORTOES/caminhos-permitidos.txt"
 
 rm -rf "$SAIDA"
@@ -102,6 +107,7 @@ permitido() {
   local arq="$1" trecho="$2" linha re
   [ -f "$PERMITIDOS" ] || return 1
   while IFS= read -r linha || [ -n "$linha" ]; do
+    linha="${linha%$'\r'}"
     [[ -z "$linha" || "$linha" == \#* || "$linha" != *:* ]] && continue
     [[ "${linha%%:*}" == "$arq" ]] || continue
     re="${linha#*:}"
@@ -112,10 +118,11 @@ permitido() {
 }
 
 # Etapa `caminhos` (A0.13): roda antes de qualquer outra da pasta. Lê só arquivos versionados (git ls-files),
-# não segue links simbólicos (o alvo do link é que é conferido). plataforma-infra/portoes/ fica de fora: é o
-# próprio portão, vem do main no CI e toda mudança nele gera aviso + revisão G10.
+# inclusive binários (grep -a), não segue links simbólicos (o alvo do link é que é conferido). Conta 1 vez por
+# linha. plataforma-infra/portoes/ fica de fora: é o próprio portão (contém os padrões), vem do main no CI e toda
+# mudança nele gera aviso + revisão G10. Fora também: submódulos git (não há nenhum; o [ -f ] os pula).
 verificar_caminhos() {
-  local pasta="$1" lista="$SAIDA/$1.arquivos" arq alvo achados achado rc n=0
+  local pasta="$1" lista="$SAIDA/${1//\//__}.arquivos" arq alvo achados achado rc linha_atual n=0
   if ! git -C "$RAIZ" ls-files -z -- "$pasta" >"$lista"; then
     echo "git ls-files falhou: a raiz precisa ser um repositório git"
     return 1
@@ -136,22 +143,25 @@ verificar_caminhos() {
     fi
     [ -f "$RAIZ/$arq" ] || continue
     rc=0
-    achados="$(grep -n -o -I -i -E -e "$PROIBIDOS" -- "$RAIZ/$arq")" || rc=$?
+    achados="$(grep -n -o -a -i -E -e "$PROIBIDOS" -- "$RAIZ/$arq" | tr -d '\000')" || rc=$?
     if [ "$rc" -gt 1 ]; then
       echo "$arq: não foi possível ler (grep rc=$rc)"
       n=$((n + 1))
       continue
     fi
     [ -n "$achados" ] || continue
+    linha_atual=""
     while IFS= read -r achado; do
+      [ "${achado%%:*}" != "$linha_atual" ] || continue
       if ! permitido "$arq" "${achado#*:}"; then
         echo "$arq:${achado%%:*}: caminho do Hermes ao vivo (${achado#*:})"
+        linha_atual="${achado%%:*}"
         n=$((n + 1))
       fi
     done <<<"$achados"
   done <"$lista"
   if [ "$n" -gt 0 ]; then
-    echo "$n citação(ões) de caminho do Hermes ao vivo (A0.13); exceção só em portoes/caminhos-permitidos.txt"
+    echo "$n linha(s) com caminho do Hermes ao vivo (A0.13); exceção só em portoes/caminhos-permitidos.txt"
     return 1
   fi
   echo "nenhum caminho do Hermes ao vivo em $pasta"
