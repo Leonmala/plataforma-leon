@@ -1,0 +1,38 @@
+# Prova real do aceite A0.13 (fase 0) - 2026-12-23
+# "Testes não tocam o Hermes ao vivo" (spec plans/specs/fase-0-tarefa-a013.md, tarefa 9 da fase-0-fundacao.md).
+#
+# Parte A (A0.13a) - mecanismo no CI: etapa `caminhos` do regressao.sh
+#   PR #15 fase-0/caminhos-hermes MERGEADO (main 573fa76). Primeira etapa de cada pasta do manifesto; só arquivos
+#   versionados (git ls-files, binários inclusive); link simbólico conferido pelo alvo; exceções só em
+#   plataforma-infra/portoes/caminhos-permitidos.txt (vazio). No CI vale a versão do main.
+#   RED 18 -> GREEN 35, revisão RED 5 -> GREEN 41 (evidencias/runs/2026-12-23-fase-0-caminhos-*.txt).
+#   G10 2 rodadas: rodada 1 Gemini 3.1 Pro REPROVAR / DeepSeek V4 Pro APROVAR COM AJUSTES (ALTOs: binário pulado
+#   por grep -I, padrões sem fronteira, /home/hermeswebui implícito) -> corrigidos; rodada 2 ambos APROVAR.
+#   CI do PR (com o aviso de portões): https://github.com/Leonmala/plataforma-leon/actions/runs/51246182158
+#   main depois do merge, verde (165 testes, etapa nova ativa): https://github.com/Leonmala/plataforma-leon/actions/runs/51246987333
+#
+#   Prova vermelha - PR #16 fase-0/prova-caminhos (a partir do main 573fa76): plataforma-broker/tests/
+#   test_prova_caminhos.py com Path("/home/hermes/.hermes/config.yaml") ->
+#   https://github.com/Leonmala/plataforma-leon/actions/runs/51247196179  FALHOU plataforma-broker (caminhos)
+#   Conferido antes na bancada (mesmo regressao.sh): FALHOU plataforma-broker (caminhos),
+#   test_prova_caminhos.py:1 ( hermes-home ) e :5 (/home/hermes/); as outras 3 pastas OK.
+#   Merge tentado via API -> HTTP 405 "Required status check "portao" is failing". PR fechado sem merge
+#   (HTTP 200, merged=false), branch remota apagada (HTTP 204).
+#
+# Parte B (A0.13b) - gateway.log durante uma regressão completa na bancada
+#   evidencias/2026-12-23-a013-gateway.txt: janela 04:29:57Z-04:31:01Z, regressão verde (165), 0 reinícios,
+#   0 paradas, 0 quedas do WhatsApp, 0 ERROR nos dois gateway.log (calibração: os mesmos padrões contam 9
+#   reinícios e 5 quedas antigas no arquivo inteiro). Gerado no container do gateway pela Marina
+#   (plans/review-tools/a013-gateway.py, fora do repo). Tipo de evidência ainda não aceito pelo portão
+#   (não é link do CI nem evidencias/host/): decisão do Leon pendente, junto com A0.1/A0.3/A0.14/A0.17.
+#
+# Estado no aceites.csv: A0.13 continua PENDENTE até essa decisão (a Parte A sozinha não fecha o aceite).
+#
+# --- saída do conferidor para o PR #16 (antes de fechar)
+# (a linha "MUDOU=$(git diff ...)" é o GitHub imprimindo o script do passo, não um resultado)
+PR #16 fase-0/prova-caminhos head=f336627 state=open mergeable_state=blocked
+  check portao completed failure https://github.com/Leonmala/plataforma-leon/actions/runs/51247196179/job/158297552108
+   anotação failure: 'Process completed with exit code 1.'
+   | FALHOU plataforma-broker (caminhos)
+   | REGRESSAO VERMELHA: plataforma-broker (logs em /home/runner/work/plataforma-leon/plataforma-leon/.regressao)
+   | ##[error]Process completed with exit code 1.
