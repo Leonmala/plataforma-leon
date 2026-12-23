@@ -561,8 +561,11 @@ class _Verificador:
         r = self.exec_(container, comando, 20)
         if r.rc == 0:
             return True
-        numeros = re.findall(r"\d+\.\d+", r.saida)
-        return bool(numeros) and float(numeros[-1]) > 0
+        # só a 1ª linha é o %{time_connect} do stdout; o resto pode ser o stderr do curl ou do docker,
+        # que traz IPs com pontos e não pode virar "conectou" (revisão G10 do PR #5, DeepSeek)
+        linhas = r.saida.splitlines()
+        m = re.fullmatch(r"\d+\.\d+", linhas[0].strip()) if linhas else None
+        return m is not None and float(m.group(0)) > 0
 
     def a06b(self, aceite: str, rot: str) -> None:
         ips: dict[str, list[str]] = {}

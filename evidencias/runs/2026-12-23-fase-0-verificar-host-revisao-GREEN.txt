@@ -4,3 +4,10 @@ OK plataforma-broker (1 testes)
 OK wa-dispositivos (1 testes)
 OK perfis-operadores (yaml)
 REGRESSAO VERDE: 140 testes aprovados
+
+# GREEN revisão 2 (2026-12-23) bancada job green-verif-host-rev2: conecta() lê só a 1ª linha (%{time_connect})
+OK plataforma-infra (138 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 140 testes aprovados

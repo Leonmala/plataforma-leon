@@ -416,7 +416,11 @@ class FakeHost:
         p = urlparse(url)
         if "%{time_connect}" in resto:
             ok = self._conecta(nome, p.hostname or "", p.port or 80)
-            return Resultado(0, "0.000312") if ok else Resultado(7, "0.000000")
+            if ok:
+                return Resultado(0, "0.000312")
+            # como o curl real: o -w vai no stdout e a mensagem de erro (com o IP, que tem pontos) no stderr
+            erro = f"curl: (7) Failed to connect to {p.hostname} port {p.port} after 0 ms: Couldn't connect"
+            return Resultado(7, "0.000000\n" + erro)
         assert "%{http_code}" in resto, resto
         return self._egress(self._svc(nome), resto, p.scheme, p.hostname or "")
 

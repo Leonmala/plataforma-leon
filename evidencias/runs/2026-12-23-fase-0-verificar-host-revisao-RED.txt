@@ -4,3 +4,10 @@ FAILED tests/test_verificar_fase0.py::test_tudo_certo_sem_reiniciar_docker
 FAILED tests/test_verificar_fase0.py::test_a06_recusa_http_do_proxy_com_rc_0_conta_como_bloqueio
 (e mais 8 que dependem do caminho feliz: A0.6 saía FALHOU para "broker -> http://example.com [x]")
 10 failed, 71 passed in 2.19s
+
+# RED revisão 2 (2026-12-23) bancada job red-verif-host-rev2: achado ALTO da revisão G10 (DeepSeek) do PR #5
+# O host falso passou a devolver, como o curl real, o stderr com o IP ("Failed to connect to 10.231.2.11 ...")
+# depois do %{time_connect}; o regex antigo lia "2.11" do IP como tempo de conexão > 0 (falso "conectou").
+FAILED tests/test_verificar_fase0.py::test_tudo_certo_sem_reiniciar_docker
+(e mais 9 do caminho feliz: A0.6b saía FALHOU com "alcança ... (par não previsto)")
+10 failed, 71 passed in 2.46s
