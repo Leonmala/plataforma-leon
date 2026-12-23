@@ -1,0 +1,32 @@
+38a4bf2 Merge pull request #18 from Leonmala/fase-0/aceites-a02
+fase-0/estados-aceite
+All checks passed!
+RUFF_OK
+unformatted: File would be reformatted
+   --> tests/test_portao_fase.py:188:57
+    |
+187 |         tmp_path,
+    -         "A0.3,ACEITO-MARINA,evidencias/marina/a03.txt,\n"
+    -         "A0.7,DECISAO-LEON,evidencias/decisoes/a07.md,ontem\n",
+188 +         "A0.3,ACEITO-MARINA,evidencias/marina/a03.txt,\nA0.7,DECISAO-LEON,evidencias/decisoes/a07.md,ontem\n",
+189 |         ("evidencias/marina/a03.txt", "evidencias/decisoes/a07.md"),
+    |
+
+1 file would be reformatted
+Success: no issues found in 1 source file
+MYPY_OK
+E       AssertionError: BLOQUEADA: a fase 1 não pode começar. Aceites da fase 0 pendentes:
+E       AssertionError: BLOQUEADA: a fase 1 não pode começar. Aceites da fase 0 pendentes:
+E       AssertionError: assert 'arquivo ausente' in 'BLOQUEADA: a fase 1 não pode começar. Aceites da fase 0 pendentes:\n  A0.3 (ACEITO-MARINA)\n'
+E       AssertionError: assert 'arquivo ausente' in 'BLOQUEADA: a fase 1 não pode começar. Aceites da fase 0 pendentes:\n  A0.7 (DECISAO-LEON)\n'
+E       AssertionError: assert 0 == 2
+E       AssertionError: assert 'evidência inválida' in 'BLOQUEADA: a fase 1 não pode começar. Aceites da fase 0 pendentes:\n  A0.3 (ACEITO-MARINA)\n'
+E       AssertionError: assert 0 == 2
+FAILED tests/test_portao_fase.py::test_aceito_marina_com_arquivo_existente_libera_e_aparece_no_relatorio
+FAILED tests/test_portao_fase.py::test_decisao_leon_com_arquivo_existente_libera_e_aparece_no_relatorio
+FAILED tests/test_portao_fase.py::test_aceito_marina_com_arquivo_inexistente_bloqueia
+FAILED tests/test_portao_fase.py::test_decisao_leon_com_arquivo_inexistente_bloqueia
+FAILED tests/test_portao_fase.py::test_estado_novo_exige_a_pasta_certa - Asse...
+FAILED tests/test_portao_fase.py::test_estado_novo_recusa_subir_de_pasta - As...
+FAILED tests/test_portao_fase.py::test_estado_novo_exige_data - AssertionErro...
+7 failed, 12 passed in 0.31s
