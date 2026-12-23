@@ -34,11 +34,11 @@ fi
 
 ANT=$((N - 1))
 PREFIXO="A${ANT}."
-RAIZ="$(cd "$(dirname "$CSV")/.." && pwd)"
+RAIZ="$(cd "$(dirname "$CSV")/.." && pwd -P)"
 CI_RE='^https://github\.com/Leonmala/plataforma-leon/actions/runs/[0-9]+$'
-HOST_RE='^evidencias/host/[A-Za-z0-9._/-]+$'
 # Segmento de caminho que não começa com ponto: impede "." e ".." (subir de pasta).
 SEG='[A-Za-z0-9_-][A-Za-z0-9._-]*'
+HOST_RE="^evidencias/host/${SEG}(/${SEG})*\$"
 MARINA_RE="^evidencias/marina/${SEG}(/${SEG})*\$"
 DECISAO_RE="^evidencias/decisoes/${SEG}(/${SEG})*\$"
 DATA_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
@@ -57,9 +57,10 @@ checa_arquivo() {
     echo "${estado}, sem evidência"
   elif [[ ! "$evid" =~ $padrao ]]; then
     echo "${estado}, evidência inválida: ${evid}"
-  elif [ -L "$RAIZ/$evid" ] || [ ! -f "$RAIZ/$evid" ]; then
+  elif [ ! -f "$RAIZ/$evid" ] || [ "$(readlink -f -- "$RAIZ/$evid")" != "$RAIZ/$evid" ]; then
+    # O caminho canônico tem de ser o próprio caminho: nenhum componente (pasta ou arquivo) pode ser link.
     echo "${estado}, arquivo ausente: ${evid}"
-  elif [[ ! "$data" =~ $DATA_RE ]]; then
+  elif [[ ! "$data" =~ $DATA_RE ]] || [ "$(date -u -d "$data" +%F 2>/dev/null || true)" != "$data" ]; then
     echo "${estado}, sem data válida"
   fi
 }
@@ -74,8 +75,13 @@ while IFS=, read -r id estado evid data _resto || [ -n "${id:-}" ]; do
   estado="${estado%$'\r'}"
   evid="${evid%$'\r'}"
   data="${data%$'\r'}"
+  _resto="${_resto%$'\r'}"
   [[ "$id" == "$PREFIXO"* ]] || continue
   total=$((total + 1))
+  if [ -n "$_resto" ]; then
+    pendentes+="  ${id} (campo extra: ${_resto})"$'\n'
+    continue
+  fi
   case "$estado" in
     VERIFIED)
       if [ -z "$evid" ]; then

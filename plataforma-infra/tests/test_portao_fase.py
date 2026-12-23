@@ -225,3 +225,53 @@ def test_estado_novo_recusa_link_simbolico(tmp_path: Path) -> None:
     r = rodar("1", csv)
     assert r.returncode == 1
     assert "arquivo ausente" in r.stdout
+
+
+# --- Revisão G10 rodada 1 (Gemini 3.1 Pro + DeepSeek V4 Pro) ---
+
+
+def test_verified_de_host_nao_sobe_de_pasta(tmp_path: Path) -> None:
+    # Furo antigo do HOST_RE: "evidencias/host/../marina/x" fazia arquivo da Marina valer como VERIFIED.
+    csv = repo_com(
+        tmp_path,
+        "A0.3,VERIFIED,evidencias/host/../marina/a03.txt,2026-12-23\n",
+        ("evidencias/marina/a03.txt",),
+    )
+    r = rodar("1", csv)
+    assert r.returncode == 1
+    assert "evidência inválida" in r.stdout
+
+
+def test_estado_novo_recusa_pasta_intermediaria_que_e_link(tmp_path: Path) -> None:
+    fora = tmp_path / "fora"
+    fora.mkdir()
+    (fora / "a03.txt").write_text("fora do repositório\n")
+    csv = repo_com(tmp_path, "A0.3,ACEITO-MARINA,evidencias/marina/a03.txt,2026-12-23\n")
+    (tmp_path / "evidencias" / "marina").symlink_to(fora)
+    r = rodar("1", csv)
+    assert r.returncode == 1
+    assert "arquivo ausente" in r.stdout
+
+
+def test_campo_extra_bloqueia(tmp_path: Path) -> None:
+    csv = repo_com(
+        tmp_path,
+        "A0.3,ACEITO-MARINA,evidencias/marina/a03.txt,2026-12-23,EXTRA\n"
+        "A0.1,VERIFIED,https://github.com/Leonmala/plataforma-leon/actions/runs/1,2026-12-21,X\n",
+        ("evidencias/marina/a03.txt",),
+    )
+    r = rodar("1", csv)
+    assert r.returncode == 1
+    assert r.stdout.count("campo extra") == 2
+
+
+def test_data_impossivel_bloqueia(tmp_path: Path) -> None:
+    csv = repo_com(
+        tmp_path,
+        "A0.3,ACEITO-MARINA,evidencias/marina/a03.txt,2026-99-99\n"
+        "A0.7,DECISAO-LEON,evidencias/decisoes/a07.md,2026-02-30\n",
+        ("evidencias/marina/a03.txt", "evidencias/decisoes/a07.md"),
+    )
+    r = rodar("1", csv)
+    assert r.returncode == 1
+    assert r.stdout.count("sem data") == 2

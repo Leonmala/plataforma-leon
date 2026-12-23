@@ -1,0 +1,9 @@
+e4da9a9 fase-0: portão aceita ACEITO-MARINA e DECISAO-LEON (decisão do Leon 2026-12-23)
+fase-0/estados-aceite
+SINTAXE_OK
+bash plataforma-infra/portoes/regressao.sh
+OK plataforma-infra (177 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 179 testes aprovados
