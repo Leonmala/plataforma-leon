@@ -1,0 +1,194 @@
+# Compose da plataforma-leon (fase 0: containers VAZIOS, só isolamento). Spec: specs/fase-0-fundacao.md.
+# Cada serviço: UID próprio, raiz somente leitura, sem capabilities, volume próprio, sem portas publicadas.
+# Redes por par (internal: true). Internet só pelo egress-proxy (squid), com lista de domínios por cliente.
+# Testes de configuração: plataforma-infra/tests/test_compose.py. Prova real no host: verificar/fase-0.sh.
+# Requer Docker Compose >= 2.23 (configs com content inline). Nada aqui guarda dado real ou segredo.
+name: plataforma
+
+x-endurecido: &endurecido
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  pids_limit: 64
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+x-vazio: &vazio
+  <<: *endurecido
+  image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+  init: true
+  entrypoint: ["sleep", "2147483647"]
+  healthcheck:
+    test: ["CMD", "true"]
+    interval: 60s
+    timeout: 5s
+    retries: 3
+
+services:
+  broker:
+    # guarda: banco WA/FTS, cofre, tokens OAuth, políticas, auditoria
+    <<: *vazio
+    user: "10001:10001"
+    networks: [net-mcp, net-ingest, net-ingest-midia, net-interno, egress-broker]
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - {type: volume, source: broker-dados, target: /dados}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+
+  verificador:
+    # guarda: semente TOTP, estado das aprovações (SEM saída para a internet)
+    <<: *vazio
+    user: "10002:10002"
+    networks: [net-interno, net-aprov]
+    volumes:
+      - {type: volume, source: verificador-dados, target: /dados}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+
+  arquivador:
+    # guarda: sessão Baileys do número do Leon
+    <<: *vazio
+    user: "10003:10003"
+    networks: [net-ingest, egress-arquivador]
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - {type: volume, source: arquivador-sessao, target: /dados}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+
+  midia-worker:
+    # guarda: nada persistente
+    <<: *vazio
+    user: "10004:10004"
+    networks: [net-ingest-midia, egress-midia-worker]
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+
+  mensageiro:
+    # guarda: sessão Baileys do chip
+    <<: *vazio
+    user: "10005:10005"
+    networks: [net-aprov, egress-mensageiro]
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - {type: volume, source: mensageiro-sessao, target: /dados}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+
+  hermes-operadores:
+    # guarda: perfis restritos dos agentes operadores
+    <<: *vazio
+    user: "10006:10006"
+    networks: [net-mcp, egress-hermes-operadores]
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - {type: volume, source: hermes-operadores-dados, target: /dados}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+
+  egress-proxy:
+    # único serviço com internet (rede saida); repassa só HTTPS (CONNECT) para os domínios de cada cliente
+    <<: *endurecido
+    image: ubuntu/squid:7.2-26.04_stable@sha256:ce85cbfd7261f87b3679b2972e65e275cbf32676219b3bd01ba4039f1fb6fd44
+    user: "584792:584792"
+    pids_limit: 256
+    networks: [saida, egress-broker, egress-arquivador, egress-midia-worker, egress-mensageiro, egress-hermes-operadores]
+    configs:
+      - {source: squid-conf, target: /etc/squid/squid.conf, mode: 0444}
+    volumes:
+      - {type: tmpfs, target: /run, tmpfs: {size: 8388608, mode: 01777}}
+      - {type: tmpfs, target: /var/lib/pebble, tmpfs: {size: 8388608, mode: 01777}}
+      - {type: tmpfs, target: /var/log/squid, tmpfs: {size: 67108864, mode: 01777}}
+      - {type: tmpfs, target: /var/spool/squid, tmpfs: {size: 67108864, mode: 01777}}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+    healthcheck:
+      test: ["CMD", "squid", "-k", "check"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+networks:
+  net-mcp:  # hermes-operadores↔broker
+    internal: true
+  net-ingest:  # arquivador↔broker
+    internal: true
+  net-ingest-midia:  # midia-worker↔broker
+    internal: true
+  net-interno:  # verificador↔broker
+    internal: true
+  net-aprov:  # mensageiro↔verificador
+    internal: true
+  egress-broker:  # broker↔egress-proxy
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.1.0/24}]
+  egress-arquivador:  # arquivador↔egress-proxy
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.2.0/24}]
+  egress-midia-worker:  # midia-worker↔egress-proxy
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.3.0/24}]
+  egress-mensageiro:  # mensageiro↔egress-proxy
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.4.0/24}]
+  egress-hermes-operadores:  # hermes-operadores↔egress-proxy
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.5.0/24}]
+  saida: {}  # só o egress-proxy: a única porta para a internet
+
+volumes:
+  broker-dados: {}
+  verificador-dados: {}
+  arquivador-sessao: {}
+  mensageiro-sessao: {}
+  hermes-operadores-dados: {}
+
+configs:
+  squid-conf:
+    content: |
+      # egress-proxy: só HTTPS via CONNECT, só para os domínios de cada cliente (por sub-rede)
+      http_port 3128
+      visible_hostname egress-proxy
+      pid_filename /run/squid.pid
+      cache deny all
+      coredump_dir /var/spool/squid
+      access_log stdio:/dev/stdout
+      cache_log /var/log/squid/cache.log
+      acl SSL_ports port 443
+      acl CONNECT method CONNECT
+      acl cli_broker src 10.231.1.0/24
+      acl dst_broker dstdomain .googleapis.com accounts.google.com
+      acl cli_arquivador src 10.231.2.0/24
+      acl dst_arquivador dstdomain .whatsapp.net .whatsapp.com
+      acl cli_midia-worker src 10.231.3.0/24
+      acl dst_midia-worker dstdomain .whatsapp.net .whatsapp.com
+      acl cli_mensageiro src 10.231.4.0/24
+      acl dst_mensageiro dstdomain .whatsapp.net .whatsapp.com
+      acl cli_hermes-operadores src 10.231.5.0/24
+      acl dst_hermes-operadores dstdomain api.anthropic.com api.deepseek.com generativelanguage.googleapis.com
+      http_access deny !CONNECT
+      http_access deny CONNECT !SSL_ports
+      http_access allow cli_broker dst_broker
+      http_access allow cli_arquivador dst_arquivador
+      http_access allow cli_midia-worker dst_midia-worker
+      http_access allow cli_mensageiro dst_mensageiro
+      http_access allow cli_hermes-operadores dst_hermes-operadores
+      http_access deny all

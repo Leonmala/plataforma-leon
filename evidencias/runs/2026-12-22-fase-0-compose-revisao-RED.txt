@@ -1,0 +1,1 @@
+# RED revisão (2026-12-22) bancada red-compose-rev: 2 failed (pids_limit ausente; entrypoint com shell/$$!), 14 passed
