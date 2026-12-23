@@ -1,0 +1,26 @@
+# A0.13 parte B (gerado por plans/review-tools/a013-gateway.py no container do gateway, Marina)
+# Só contagens e horários; nenhuma linha crua do log.
+inicio_utc: 2026-12-23T04:29:57Z
+fim_utc: 2026-12-23T04:31:01Z
+job_bancada: a013-gateway-20261223T042957Z (job-base.sh)
+rc_bancada_py: 0
+resumo_do_job:
+  OK plataforma-infra (163 testes)
+  OK plataforma-broker (1 testes)
+  OK wa-dispositivos (1 testes)
+  OK perfis-operadores (yaml)
+  REGRESSAO VERDE: 165 testes aprovados
+  [bancada] a013-gateway-20261223T042957Z: rc=0 segundos=58
+gateway.log (principal): bytes_antes=91270 bytes_depois=91270 rotacionado=nao linhas_novas=0
+  reinicio (Starting Hermes Gateway): 0   (calibração, arquivo inteiro: 9)
+  parada (Stopping gateway / Shutdown): 0   (calibração, arquivo inteiro: 64)
+  whatsapp desconectado: 0   (calibração, arquivo inteiro: 5)
+  bridge do whatsapp encerrada: 0   (calibração, arquivo inteiro: 10)
+  linhas ERROR/CRITICAL: 0   (calibração, arquivo inteiro: 0)
+gateway.log (perfil marina): bytes_antes=46531 bytes_depois=46531 rotacionado=nao linhas_novas=0
+  reinicio (Starting Hermes Gateway): 0   (calibração, arquivo inteiro: 0)
+  parada (Stopping gateway / Shutdown): 0   (calibração, arquivo inteiro: 0)
+  whatsapp desconectado: 0   (calibração, arquivo inteiro: 0)
+  bridge do whatsapp encerrada: 0   (calibração, arquivo inteiro: 0)
+  linhas ERROR/CRITICAL: 0   (calibração, arquivo inteiro: 3)
+VEREDITO: VERDE (eventos de reinício/queda na janela: 0; rc do job: 0)
