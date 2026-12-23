@@ -1,0 +1,8 @@
+# GREEN (2026-12-23) bancada job fase0-t4-g3: regressao.sh completa (uv sync --locked, ruff, ruff format --check, mypy strict, pytest) com fase0.py/fase-0.sh implementados e compose corrigido
+OK plataforma-infra (136 testes)
+OK plataforma-broker (1 testes)
+OK wa-dispositivos (1 testes)
+OK perfis-operadores (yaml)
+REGRESSAO VERDE: 138 testes aprovados
+py3.8 import ok ('A0.4', 'A0.5', 'A0.6', 'A0.6b', 'A0.7', 'A0.8', 'A0.9')   # informativo: uv run --python 3.8, import de verificar_host.fase0
+(docker compose config -q não rodou: a bancada não tem docker; a validação real fica para a execução no host)
