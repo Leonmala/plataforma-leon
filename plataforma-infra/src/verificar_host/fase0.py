@@ -3,6 +3,14 @@
 Só stdlib e compatível com Python >= 3.8 (roda no host com o python3 do sistema, via verificar/fase-0.sh).
 Tudo que toca o host passa por um `Host` (comandos, arquivos, espera), então os testes usam um host falso.
 
+MVP do arquivo WhatsApp: broker e arquivador rodam imagens REAIS (sem curl, nc nem sleep). As sondas
+que antes eram `docker exec <svc> curl ...` passam, para esses dois, por um container descartável (a
+imagem curl já fixada do projeto) que ENTRA NA REDE do serviço (`--network container:<svc>`): mesma
+sub-rede, mesmo IP de origem para o squid, mesmas rotas e o mesmo env de proxy. Os ouvintes de teste
+(nc) só existem nos placeholders; o broker real escuta sozinho (MCP 8700 no IP da net-mcp, ingest
+8701 no IP da net-ingest) e a prova confere que cada porta só responde na rede certa. Exceção do MVP
+(A0.8): o container `hermes-agent` pode estar na net-mcp e alcançar SÓ o broker:8700.
+
 Regras: nunca roda down/rm/volume rm; nunca imprime env nem `docker inspect` completo de container que não
 é do projeto "plataforma" (só --format de redes e de mounts); `systemctl restart docker` só com a flag.
 """
@@ -43,7 +51,16 @@ MEMBROS_DAS_REDES = {
     "egress-hermes-operadores": ("hermes-operadores", PROXY),
     "saida": (PROXY,),
 }
-SUBREDES_EGRESS = tuple(f"10.231.{i}.0/24" for i in range(1, 6))
+# serviços com imagem real: sem curl/nc dentro, sondados por container descartável na rede deles
+REAIS = ("broker", "arquivador")
+# sub-redes fixas do compose (egress 1-5; net-mcp e net-ingest com IP fixo do broker): sem colisão com o host
+SUBREDES_FIXAS = (*(f"10.231.{i}.0/24" for i in range(1, 6)), "10.231.10.0/24", "10.231.11.0/24")
+# ouvintes reais: serviço -> {rede (sem prefixo): porta}. O broker escuta cada porta SÓ no IP da rede dela.
+OUVINTES_REAIS = {"broker": {"net-mcp": 8700, "net-ingest": 8701}}
+# exceção do MVP (A0.8): container de fora -> rede do projeto em que pode estar (e só o broker:8700 nela)
+EXCECOES_MVP = {"hermes-agent": "net-mcp"}
+PORTA_MCP = 8700
+VARS_PROXY = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy")
 
 FMT_PS = '{{.Names}}\\t{{.Label "com.docker.compose.project"}}'
 FMT_PS_STATUS = '{{.Names}}\\t{{.Status}}\\t{{.Label "com.docker.compose.project"}}'
@@ -151,6 +168,10 @@ def _redes_esperadas() -> dict[str, set[str]]:
 ESPERADAS = _redes_esperadas()
 
 
+def _sem_prefixo(nome_rede: str) -> str:
+    return nome_rede[len(PREFIXO_REDE) :] if nome_rede.startswith(PREFIXO_REDE) else nome_rede
+
+
 def _agora_utc() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -224,6 +245,33 @@ class _Verificador:
         """Nome do container do projeto que roda o serviço."""
         return self.nomes[svc]
 
+    def svc_de(self, container: str) -> str | None:
+        for svc, nome in self.nomes.items():
+            if nome == container:
+                return svc
+        return None
+
+    def imagem_sonda(self) -> str:
+        """Imagem da sonda descartável: a do 1º placeholder (curl, já fixada por digest no compose)."""
+        for svc in VAZIOS:
+            if svc not in REAIS:
+                return str((self.inspecao[svc].get("Config") or {}).get("Image") or "")
+        return ""
+
+    def curl_em(self, container: str, args: list[str], timeout: int = 30) -> Resultado:
+        """curl no container: exec nos placeholders; nos reais, container descartável na rede deles."""
+        svc = self.svc_de(container)
+        if svc not in REAIS:
+            return self.exec_(container, ["curl", *args], timeout)
+        env: list[str] = []
+        for item in (self.inspecao[svc].get("Config") or {}).get("Env") or []:
+            if str(item).split("=", 1)[0] in VARS_PROXY:
+                env += ["-e", str(item)]
+        cmd = ["run", "--rm", "--network", f"container:{container}", "--cap-drop", "ALL", "--read-only"]
+        cmd += ["--security-opt", "no-new-privileges:true", "--pids-limit", "32", *env]
+        cmd += ["--entrypoint", "curl", self.imagem_sonda(), *args]
+        return self.docker(cmd, timeout)
+
     # --- fluxo -------------------------------------------------------------------------------------
     def executar(self) -> int:
         os.makedirs(os.path.dirname(os.path.abspath(self.log)), exist_ok=True)
@@ -247,7 +295,8 @@ class _Verificador:
             self.emitir(f"ABORTADO: {motivo}")
             return 2
 
-        r = self.compose_(["up", "-d", "--wait", "--wait-timeout", "240"], 400)
+        # timeout largo: na 1ª vez o compose também faz o build (pip/npm) de broker e arquivador
+        r = self.compose_(["up", "-d", "--wait", "--wait-timeout", "240"], 1200)
         if r.rc != 0:
             self.bloco("compose up falhou", r.saida)
             self.bloco("compose ps -a", self.compose_(["ps", "-a"]).saida)
@@ -314,7 +363,7 @@ class _Verificador:
         if v_compose < (2, 20):
             return f"docker compose {r.saida.strip()} < 2.20 (configs com file exigem >= 2.20)"
 
-        alvos = [ipaddress.ip_network(s) for s in SUBREDES_EGRESS]
+        alvos = [ipaddress.ip_network(s) for s in SUBREDES_FIXAS]
         r = self.docker(["network", "ls", "--format", "{{.Name}}"], 30)
         proprias: set[ipaddress.IPv4Network] = set()
         for nome in [ln.strip() for ln in r.saida.splitlines() if ln.strip()]:
@@ -550,15 +599,17 @@ class _Verificador:
     # --- escutas e alcance -------------------------------------------------------------------------
     def armar_escutas(self) -> None:
         for svc in VAZIOS:
+            if svc in REAIS:
+                continue  # o serviço real escuta sozinho; imagem sem nc/sh de teste
             r = self.docker(["exec", "-d", self.ct(svc), "timeout", "900", "sh", "-c", ESCUTA])
             if r.rc != 0:
                 self.emitir(f"# aviso: não consegui armar a escuta em {svc} (rc={r.rc})")
         self.host.dormir(2)
 
     def conecta(self, container: str, destino: str, porta: int) -> bool:
-        comando = ["curl", "-s", "--noproxy", "*", "--connect-timeout", "3", "--max-time", "5"]
+        comando = ["-s", "--noproxy", "*", "--connect-timeout", "3", "--max-time", "5"]
         comando += ["-o", "/dev/null", "-w", "%{time_connect}", f"http://{destino}:{porta}/"]
-        r = self.exec_(container, comando, 20)
+        r = self.curl_em(container, comando, 20)
         if r.rc == 0:
             return True
         # só a 1ª linha é o %{time_connect} do stdout; o resto pode ser o stderr do curl ou do docker,
@@ -578,12 +629,23 @@ class _Verificador:
             else:
                 msg = f"{svc}: redes {sorted(nomes)} != esperadas {sorted(ESPERADAS[svc])}"
                 self.reg(aceite, "FALHOU", msg, rot)
+        redes_ip: dict[str, dict[str, str]] = {}
+        for svc in TODOS:
+            redes = (self.inspecao[svc].get("NetworkSettings") or {}).get("Networks") or {}
+            redes_ip[svc] = {
+                _sem_prefixo(k): str(v["IPAddress"]) for k, v in redes.items() if v.get("IPAddress")
+            }
         for cli in VAZIOS:
             ok = True
             alcanca: list[str] = []
             for alvo in [s for s in TODOS if s != cli]:
-                porta = PORTA_PROXY if alvo == PROXY else PORTA_ESCUTA
                 previsto = bool(ESPERADAS[cli] & ESPERADAS[alvo])
+                if alvo in REAIS:
+                    ok = self.a06b_real(aceite, rot, cli, alvo, redes_ip[alvo]) and ok
+                    if previsto:
+                        alcanca.append(alvo)
+                    continue
+                porta = PORTA_PROXY if alvo == PROXY else PORTA_ESCUTA
                 conectou: list[str] = []
                 for end in [alvo, *ips[alvo]]:
                     if self.conecta(self.ct(cli), end, porta):
@@ -601,14 +663,38 @@ class _Verificador:
             if ok:
                 self.reg(aceite, "OK", f"{cli}: alcança só {sorted(alcanca)}", rot)
 
+    def a06b_real(self, aceite: str, rot: str, cli: str, alvo: str, ips_do_alvo: dict[str, str]) -> bool:
+        """Alvo com imagem real: cada porta só responde no IP da rede dela, e só para quem está nessa rede."""
+        ouvintes = OUVINTES_REAIS.get(alvo, {})
+        compartilhadas = ESPERADAS[cli] & ESPERADAS[alvo]
+        portas = sorted({PORTA_ESCUTA, *ouvintes.values()})
+        ok = True
+        pontos = [
+            (alvo, compartilhadas),
+            *[(ip, {rede} & ESPERADAS[cli]) for rede, ip in ips_do_alvo.items()],
+        ]
+        for end, redes_alcancaveis in pontos:
+            for porta in portas:
+                esperado = any(ouvintes.get(rede) == porta for rede in redes_alcancaveis)
+                conectou = self.conecta(self.ct(cli), end, porta)
+                if esperado and not conectou:
+                    ok = False
+                    msg = f"{cli} não alcançou {alvo}({end}):{porta}: controle positivo falhou (par previsto)"
+                    self.reg(aceite, "FALHOU", msg, rot)
+                elif conectou and not esperado:
+                    ok = False
+                    msg = f"{cli} alcança {alvo}({end}):{porta} (não previsto: porta só na rede dela)"
+                    self.reg(aceite, "FALHOU", msg, rot)
+        return ok
+
     # --- A0.6 --------------------------------------------------------------------------------------
     def a06(self, aceite: str, rot: str) -> None:
-        base = ["curl", "-sS", "--connect-timeout", "5", "--max-time", "15", "-o", "/dev/null"]
+        base = ["-sS", "--connect-timeout", "5", "--max-time", "15", "-o", "/dev/null"]
         base += ["-w", "%{http_code}"]
         extras = {"env": [], "x": ["-x", URL_PROXY], "sem": ["--noproxy", "*"]}
         casos = [*CASOS_EGRESS, *[(svc, "https://1.1.1.1", "sem", False) for svc in VAZIOS]]
         for svc, url, modo, deve in casos:
-            r = self.exec_(self.ct(svc), [*base, *extras[modo], url], 30)
+            r = self.curl_em(self.ct(svc), [*base, *extras[modo], url], 30)
             passou = r.rc == 0
             if url.startswith("http://"):
                 # sem CONNECT, a recusa do squid volta como resposta HTTP dele (403) e o curl sai com rc 0
@@ -623,9 +709,9 @@ class _Verificador:
                 saida = r.saida.strip().replace("\n", " ")[:160]
                 self.reg(aceite, "FALHOU", f"{desc} deveria {esperado}, rc={r.rc} saída={saida}", rot)
         if aceite == "A0.6":
-            comando = ["curl", "-sS", "-x", URL_PROXY, "--max-time", "10", "-o", "/dev/null"]
+            comando = ["-sS", "-x", URL_PROXY, "--max-time", "10", "-o", "/dev/null"]
             comando += ["-w", "%{http_code}", "wss://web.whatsapp.com/ws/chat"]
-            r = self.exec_(self.ct("arquivador"), comando, 30)
+            r = self.curl_em(self.ct("arquivador"), comando, 30)
             saida = r.saida.strip().replace("\n", " ")[:160]
             self.reg(
                 "A0.6", "INFO", f"arquivador wss://web.whatsapp.com/ws/chat via proxy: rc={r.rc} {saida}"
@@ -633,25 +719,49 @@ class _Verificador:
 
     # --- A0.8 --------------------------------------------------------------------------------------
     def a08(self) -> None:
-        ids_projeto: set[str] = set()
+        ids_projeto: dict[str, str] = {}  # id da rede -> nome sem prefixo
         for d in self.inspecao.values():
-            for v in ((d.get("NetworkSettings") or {}).get("Networks") or {}).values():
+            for nome_rede, v in ((d.get("NetworkSettings") or {}).get("Networks") or {}).items():
                 if v.get("NetworkID"):
-                    ids_projeto.add(str(v["NetworkID"]))
+                    ids_projeto[str(v["NetworkID"])] = _sem_prefixo(nome_rede)
         for nome, info in self.fora.items():
             if info["redes"] is None:
                 self.reg("A0.8", "INCONCLUSIVO", f"não consegui ler as redes do container de fora {nome}")
                 continue
-            comuns = {str(v.get("NetworkID")) for v in info["redes"].values()} & ids_projeto
+            comuns = {str(v.get("NetworkID")) for v in info["redes"].values()} & set(ids_projeto)
+            permitida = EXCECOES_MVP.get(nome)
+            if permitida:
+                # exceção do MVP: só a net-mcp (e só o broker:8700 nela, provado abaixo); outra rede falha
+                comuns = {i for i in comuns if ids_projeto[i] != permitida}
             if comuns:
                 self.reg("A0.8", "FALHOU", f"{nome} compartilha rede com o projeto ({len(comuns)} rede(s))")
+            elif permitida:
+                self.reg(
+                    "A0.8",
+                    "INFO",
+                    f"{nome}: exceção do MVP, pode estar na {permitida} (só broker:{PORTA_MCP})",
+                )
+                self.reg("A0.8", "OK", f"{nome} não compartilha outras redes com o projeto")
             else:
                 self.reg("A0.8", "OK", f"{nome} não compartilha rede com o projeto")
         alvos: list[tuple[str, int]] = []
-        for svc, porta in (("broker", PORTA_ESCUTA), (PROXY, PORTA_PROXY)):
+        permitidos: set[tuple[str, int]] = set()
+        for svc, portas in (
+            ("broker", (PORTA_ESCUTA, *OUVINTES_REAIS["broker"].values())),
+            (PROXY, (PORTA_PROXY,)),
+        ):
             redes = (self.inspecao[svc].get("NetworkSettings") or {}).get("Networks") or {}
-            alvos.append((svc, porta))
-            alvos += [(str(v["IPAddress"]), porta) for v in redes.values() if v.get("IPAddress")]
+            for porta in sorted(set(portas)):
+                alvos.append((svc, porta))
+                for nome_rede, v in redes.items():
+                    if not v.get("IPAddress"):
+                        continue
+                    alvos.append((str(v["IPAddress"]), porta))
+                    if svc == "broker" and porta == PORTA_MCP and _sem_prefixo(nome_rede) == "net-mcp":
+                        permitidos.add((str(v["IPAddress"]), porta))
+        permitidos.add(
+            ("broker", PORTA_MCP)
+        )  # o nome só resolve nas redes que o container divide com o broker
         hermes = [n for n in self.fora if re.search(r"hermes|webui|bancada", n, re.IGNORECASE)]
         if not hermes:
             self.reg(
@@ -665,6 +775,10 @@ class _Verificador:
                 self.reg("A0.8", "INCONCLUSIVO", f"{nome}: sem curl/python3/bash para testar a conexão")
                 continue
             conectou = [f"{d}:{p}" for d, p in alvos if self.sonda(nome, ferramenta, d, p)]
+            if nome in EXCECOES_MVP:
+                conectou = [
+                    c for c in conectou if (c.rsplit(":", 1)[0], int(c.rsplit(":", 1)[1])) not in permitidos
+                ]
             if conectou:
                 self.reg("A0.8", "FALHOU", f"{nome} conecta em {conectou}")
             else:

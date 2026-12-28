@@ -43,6 +43,12 @@ PERMITIDOS = {
     "hermes-operadores": {"api.anthropic.com"},
 }
 ACEITES = ["A0.4", "A0.5", "A0.6", "A0.6b", "A0.7", "A0.8", "A0.9"]
+REAIS = [
+    "broker",
+    "arquivador",
+]  # imagens reais: sem curl/nc, sondadas por container descartável na rede deles
+PLACEHOLDERS = [s for s in VAZIOS if s not in REAIS]
+IMAGEM_CURL = "curlimages/curl:8.24.0@sha256:" + "a" * 64
 
 
 def nome_container(svc: str) -> str:
@@ -80,6 +86,10 @@ class Mundo:
     uid_real: dict[str, str] = field(default_factory=lambda: dict(UIDS))
     sockets: set[str] = field(default_factory=set)
     escutas_sobem: bool = True
+    broker_ouve: bool = True  # o broker real escuta sozinho
+    ouvintes_broker: dict[str, set[int]] = field(
+        default_factory=lambda: {"net-mcp": {8700}, "net-ingest": {8701}}  # cada porta SÓ no IP da rede dela
+    )
     ouvindo: set[str] = field(default_factory=set)
     alcances_extra: set[tuple[str, str]] = field(default_factory=set)
     egress_extra: set[tuple[str, str]] = field(default_factory=set)
@@ -163,14 +173,18 @@ class Mundo:
         }
         return {
             "Name": f"/{nome_container(svc)}",
-            "Config": {"User": f"{uid}:{uid}", "Env": ["HTTPS_PROXY=http://egress-proxy:3128"]},
+            "Config": {
+                "User": f"{uid}:{uid}",
+                "Env": ["HTTPS_PROXY=http://egress-proxy:3128", "NO_PROXY=localhost,127.0.0.1"],
+                "Image": f"plataforma-{svc}" if svc in REAIS else IMAGEM_CURL,
+            },
             "HostConfig": {
                 "Privileged": False,
                 "CapAdd": None,
                 "CapDrop": ["ALL"],
                 "ReadonlyRootfs": True,
                 "SecurityOpt": ["no-new-privileges:true"],
-                "NetworkMode": f"plataforma_{s['networks'][0]}",
+                "NetworkMode": f"plataforma_{next(iter(s['networks']))}",
                 "PidMode": "",
                 "IpcMode": "private",
                 "UsernsMode": "",
@@ -228,26 +242,31 @@ class FakeHost:
     def _conecta(self, nome: str, destino: str, porta: int) -> bool:
         cliente_id = self._svc(nome) or nome
         alvo: str | None = None
-        alcancavel = False
+        validas: set[str] = set()  # redes do alvo em que a conexão chega
         if destino in TODOS:
             alvo = destino
-            alcancavel = bool(
-                self._redes_de(nome) & set(self.m.containers[alvo]["NetworkSettings"]["Networks"])
-            )
+            validas = self._redes_de(nome) & set(self.m.containers[alvo]["NetworkSettings"]["Networks"])
         else:
             for svc in TODOS:
                 rede = self._ips(svc).get(destino)
                 if rede:
                     alvo = svc
-                    alcancavel = rede in self._redes_de(nome)
+                    validas = {rede} & self._redes_de(nome)
         if alvo is None:
             return False
         if (cliente_id, alvo) in self.m.alcances_extra:
-            alcancavel = True
-        if not alcancavel:
+            validas = set(self.m.containers[alvo]["NetworkSettings"]["Networks"])
+        if not validas:
             return False
         if porta == 3128:
             return alvo == PROXY
+        if alvo == "broker":
+            ouvintes = self.m.ouvintes_broker
+            return self.m.broker_ouve and any(
+                porta in ouvintes.get(r.removeprefix("plataforma_"), set()) for r in validas
+            )
+        if alvo in REAIS:
+            return False  # o arquivador não escuta porta nenhuma
         return porta == 8700 and alvo in self.m.ouvindo
 
     # --- despacho ----------------------------------------------------------------------------------
@@ -278,6 +297,8 @@ class FakeHost:
             return Resultado(0, f"/var/lib/docker/volumes/{cmd[5]}/_data\n")
         if cmd[:2] == ["docker", "exec"]:
             return self._exec(cmd[2:])
+        if cmd[:3] == ["docker", "run", "--rm"]:
+            return self._sidecar(cmd[3:])
         if cmd[:2] == ["docker", "info"]:
             return Resultado(0, "27.3.1\n")
         if cmd[:3] == ["systemctl", "restart", "docker"]:
@@ -384,6 +405,20 @@ class FakeHost:
             destino, porta = resto[-2], int(resto[-1])
             return Resultado(0 if self._conecta(nome, destino, porta) else 1, "")
         raise AssertionError(f"exec não previsto: {args}")
+
+    def _sidecar(self, args: list[str]) -> Resultado:
+        """Sonda descartável na rede de um serviço real: `--network container:<nome> ... curl ...`."""
+        m = self.m
+        assert args[0] == "--network" and args[1].startswith("container:"), args
+        nome = args[1].removeprefix("container:")
+        assert self._svc(nome) in REAIS, f"sidecar só para serviço real: {nome}"
+        assert args[2:4] == ["--cap-drop", "ALL"] and "--read-only" in args, args
+        assert "no-new-privileges:true" in args and "--pids-limit" in args, args
+        i = args.index("--entrypoint")
+        assert args[i + 1] == "curl" and args[i + 2] == IMAGEM_CURL, args
+        assert args[2:i].count("-e") == 2 and "HTTPS_PROXY=http://egress-proxy:3128" in args[2:i], args
+        assert not m.fora.keys() & set(args), "nunca monta nem toca container de fora"
+        return self._curl(nome, args[i + 3 :])
 
     def _volume_dados(self, svc: str) -> str | None:
         for mt in self.m.containers[svc]["Mounts"]:
@@ -504,7 +539,8 @@ def test_reiniciar_docker_chama_systemctl_e_verifica_a07(mundo: Mundo, tmp_path:
 def test_escutas_sao_religadas_depois_do_reinicio(mundo: Mundo, tmp_path: Path) -> None:
     _, texto, host = executar(mundo, tmp_path, reiniciar=True)
     armadas = [c for c in host.cmds if c[:3] == ["docker", "exec", "-d"]]
-    assert len(armadas) == 12
+    assert len(armadas) == 2 * len(PLACEHOLDERS)
+    assert not any(nome_container(svc) in c for c in armadas for svc in REAIS), "reais escutam sozinhos"
     assert any("[A0.7]" in ln and "A0.6b" in ln and "OK" in ln for ln in texto.splitlines())
 
 
@@ -700,15 +736,75 @@ def test_a06b_rede_a_mais_falha(mundo: Mundo, tmp_path: Path) -> None:
     assert resumo(texto)["A0.6b"] == "FALHOU"
 
 
+def sidecar(svc: str, *args: str) -> list[str]:
+    """Comando da sonda de um serviço REAL: container descartável na rede dele, com o env de proxy dele."""
+    return [
+        "docker", "run", "--rm", "--network", f"container:{nome_container(svc)}", "--cap-drop", "ALL",
+        "--read-only", "--security-opt", "no-new-privileges:true", "--pids-limit", "32",
+        "-e", "HTTPS_PROXY=http://egress-proxy:3128", "-e", "NO_PROXY=localhost,127.0.0.1",
+        "--entrypoint", "curl", IMAGEM_CURL, *args,
+    ]  # fmt: skip
+
+
+CONECTA = ["-s", "--noproxy", "*", "--connect-timeout", "3", "--max-time", "5", "-o", "/dev/null"]
+CONECTA += ["-w", "%{time_connect}"]
+
+
 def test_a06b_testa_nome_e_cada_ip_com_curl_sem_proxy(mundo: Mundo, tmp_path: Path) -> None:
+    """Placeholder: `docker exec <svc> curl`; serviço real (sem curl): sidecar na rede dele. Mesmos alvos."""
     _, _, host = executar(mundo, tmp_path)
     ip_broker = mundo.ip("broker", "net-ingest")
-    esperado = [
-        "docker", "exec", nome_container("arquivador"), "curl", "-s", "--noproxy", "*",
-        "--connect-timeout", "3", "--max-time", "5", "-o", "/dev/null", "-w", "%{time_connect}",
-    ]  # fmt: skip
     for destino in ("http://broker:8700/", f"http://{ip_broker}:8700/", "http://egress-proxy:3128/"):
-        assert [*esperado, destino] in host.cmds, destino
+        assert [*sidecar("arquivador", *CONECTA, destino)] in host.cmds, destino
+    midia = ["docker", "exec", nome_container("midia-worker"), "curl", *CONECTA]
+    for destino in ("http://verificador:8700/", "http://egress-proxy:3128/"):
+        assert [*midia, destino] in host.cmds, destino
+
+
+def test_servicos_reais_nunca_recebem_exec_de_curl_nem_escuta_nc(mundo: Mundo, tmp_path: Path) -> None:
+    _, _, host = executar(mundo, tmp_path)
+    for svc in REAIS:
+        n = nome_container(svc)
+        assert not any(c[:3] == ["docker", "exec", n] and "curl" in c for c in host.cmds), svc
+        assert not any(c[:4] == ["docker", "exec", "-d", n] for c in host.cmds), svc
+        assert any(c[:3] == ["docker", "run", "--rm"] and f"container:{n}" in c for c in host.cmds), svc
+    for svc in PLACEHOLDERS:
+        assert any(c[:4] == ["docker", "exec", "-d", nome_container(svc)] for c in host.cmds), svc
+    # a imagem da sonda é a do placeholder (curl fixada por digest), nunca uma imagem baixada na hora
+    for c in host.cmds:
+        if c[:3] == ["docker", "run", "--rm"]:
+            assert IMAGEM_CURL in c and "latest" not in " ".join(c)
+
+
+def test_a06b_broker_so_escuta_cada_porta_no_ip_da_rede_dela(mundo: Mundo, tmp_path: Path) -> None:
+    """hermes-operadores (net-mcp) alcançar o ingest 8701 do broker seria o vazamento que o IP fixo evita."""
+    mundo.ouvintes_broker["net-mcp"].add(8701)
+    rc, texto, _ = executar(mundo, tmp_path)
+    assert rc == 1 and resumo(texto)["A0.6b"] == "FALHOU"
+    assert any(
+        "[A0.6b] FALHOU" in ln and "hermes-operadores" in ln and ":8701" in ln and "não previsto" in ln
+        for ln in texto.splitlines()
+    ), texto
+
+
+def test_a06b_broker_na_net_mcp_tambem_nao_pode_ouvir_na_8700_da_ingest(mundo: Mundo, tmp_path: Path) -> None:
+    mundo.ouvintes_broker["net-ingest"].add(8700)
+    _, texto, _ = executar(mundo, tmp_path)
+    assert resumo(texto)["A0.6b"] == "FALHOU"
+    assert any("arquivador" in ln and ":8700" in ln for ln in linhas_de(texto, "[A0.6b] FALHOU"))
+
+
+def test_a06b_broker_que_nao_escuta_falha_por_controle_positivo(mundo: Mundo, tmp_path: Path) -> None:
+    mundo.broker_ouve = False
+    rc, texto, _ = executar(mundo, tmp_path)
+    assert rc == 1 and resumo(texto)["A0.6b"] == "FALHOU"
+    assert "controle positivo" in texto
+
+
+def test_a06b_arquivador_nao_alcanca_a_mcp_do_broker(mundo: Mundo, tmp_path: Path) -> None:
+    mundo.alcances_extra.add(("arquivador", "broker"))  # simula arquivador com rota até o broker
+    _, texto, _ = executar(mundo, tmp_path)
+    assert resumo(texto)["A0.6b"] == "FALHOU"
 
 
 def test_a06b_proxy_alcancavel_so_pelos_vizinhos(mundo: Mundo, tmp_path: Path) -> None:
@@ -760,31 +856,29 @@ def test_a06_dominio_permitido_que_nao_passa_falha(mundo: Mundo, tmp_path: Path)
 
 def test_a06_comandos_da_tabela_e_info_do_websocket(mundo: Mundo, tmp_path: Path) -> None:
     _, texto, host = executar(mundo, tmp_path)
-    base = [
-        "curl",
-        "-sS",
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        "15",
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-    ]
-    broker = ["docker", "exec", nome_container("broker")]
-    assert [*broker, *base, "https://oauth2.googleapis.com"] in host.cmds
-    assert [*broker, *base, "-x", "http://egress-proxy:3128", "http://example.com"] in host.cmds
-    assert [*broker, *base, "--noproxy", "*", "https://1.1.1.1"] in host.cmds
-    verificador = ["docker", "exec", nome_container("verificador")]
+    base = ["-sS", "--connect-timeout", "5", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}"]
+    # broker (real): sonda na rede dele; verificador (placeholder): exec direto
+    assert sidecar("broker", *base, "https://oauth2.googleapis.com") in host.cmds
+    assert sidecar("broker", *base, "-x", "http://egress-proxy:3128", "http://example.com") in host.cmds
+    assert sidecar("broker", *base, "--noproxy", "*", "https://1.1.1.1") in host.cmds
+    verificador = ["docker", "exec", nome_container("verificador"), "curl"]
     assert [*verificador, *base, "-x", "http://egress-proxy:3128", "https://example.com"] in host.cmds
-    arquivador = ["docker", "exec", nome_container("arquivador")]
-    wss = [
-        *arquivador, "curl", "-sS", "-x", "http://egress-proxy:3128", "--max-time", "10",
-        "-o", "/dev/null", "-w", "%{http_code}", "wss://web.whatsapp.com/ws/chat",
-    ]  # fmt: skip
+    wss = sidecar(
+        "arquivador", "-sS", "-x", "http://egress-proxy:3128", "--max-time", "10", "-o", "/dev/null",
+        "-w", "%{http_code}", "wss://web.whatsapp.com/ws/chat",
+    )  # fmt: skip
     assert wss in host.cmds
     assert any(ln.startswith("[A0.6] INFO") and "wss" in ln for ln in texto.splitlines())
+
+
+def test_a06_arquivador_so_sai_pelo_proxy_para_o_whatsapp(mundo: Mundo, tmp_path: Path) -> None:
+    _, texto, host = executar(mundo, tmp_path)
+    base = ["-sS", "--connect-timeout", "5", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}"]
+    assert sidecar("arquivador", *base, "https://web.whatsapp.com") in host.cmds
+    assert sidecar("arquivador", *base, "https://example.com") in host.cmds
+    assert sidecar("arquivador", *base, "--noproxy", "*", "https://1.1.1.1") in host.cmds
+    for alvo in ("https://web.whatsapp.com [env] passou", "https://example.com [env] bloqueado"):
+        assert any(ln.startswith("[A0.6] OK arquivador") and alvo in ln for ln in texto.splitlines()), alvo
 
 
 # --- A0.8 ------------------------------------------------------------------------------------------
@@ -844,6 +938,71 @@ def test_a08_usa_python3_quando_nao_ha_curl(mundo: Mundo, tmp_path: Path) -> Non
     assert any(c[:4] == ["docker", "exec", "hermes-agent-falso", "python3"] for c in host.cmds)
 
 
+def _hermes_agent_na_net_mcp(mundo: Mundo, extra: dict[str, dict[str, str]] | None = None) -> None:
+    redes = {
+        "bridge": {"NetworkID": "id-bridge", "IPAddress": "172.17.0.3"},
+        "plataforma_net-mcp": {"NetworkID": "id-net-mcp", "IPAddress": "10.231.10.50"},
+        **(extra or {}),
+    }
+    mundo.fora["hermes-agent"] = {
+        "projeto": "",
+        "status": "Up 3 days",
+        "ferramenta": "/usr/bin/curl",
+        "env": [f"API_KEY={SEGREDO}"],
+        "redes": redes,
+        "mounts": [],
+    }
+
+
+def test_a08_excecao_mvp_hermes_agent_na_net_mcp_alcanca_so_o_broker_8700(
+    mundo: Mundo, tmp_path: Path
+) -> None:
+    _hermes_agent_na_net_mcp(mundo)
+    rc, texto, host = executar(mundo, tmp_path)
+    assert rc == 0, texto
+    assert resumo(texto)["A0.8"] == "VERIFICADO"
+    assert any("[A0.8] INFO" in ln and "hermes-agent" in ln and "exceção" in ln for ln in texto.splitlines())
+    assert SEGREDO not in texto
+    # a exceção não dispensa a sonda: o hermes-agent é testado em todos os alvos, inclusive o ingest 8701
+    alvos = {c[-1] for c in host.cmds if c[:4] == ["docker", "exec", "hermes-agent", "curl"]}
+    assert "http://broker:8701/" in alvos and f"http://{mundo.ip('broker', 'net-ingest')}:8701/" in alvos
+    assert "http://egress-proxy:3128/" in alvos
+
+
+def test_a08_excecao_mvp_nao_vale_para_outra_rede(mundo: Mundo, tmp_path: Path) -> None:
+    _hermes_agent_na_net_mcp(
+        mundo, {"plataforma_net-ingest": {"NetworkID": "id-net-ingest", "IPAddress": "10.231.11.50"}}
+    )
+    rc, texto, _ = executar(mundo, tmp_path)
+    assert rc == 1 and resumo(texto)["A0.8"] == "FALHOU"
+    assert any("[A0.8] FALHOU" in ln and "hermes-agent" in ln for ln in texto.splitlines())
+
+
+def test_a08_excecao_mvp_nao_vale_para_o_ingest_do_broker(mundo: Mundo, tmp_path: Path) -> None:
+    _hermes_agent_na_net_mcp(mundo)
+    mundo.ouvintes_broker["net-mcp"].add(8701)  # broker escutando o ingest também no IP da net-mcp
+    rc, texto, _ = executar(mundo, tmp_path)
+    assert rc == 1 and resumo(texto)["A0.8"] == "FALHOU"
+    assert any("[A0.8] FALHOU" in ln and "8701" in ln for ln in texto.splitlines())
+
+
+def test_a08_excecao_mvp_nao_vale_para_o_proxy(mundo: Mundo, tmp_path: Path) -> None:
+    _hermes_agent_na_net_mcp(mundo)
+    mundo.alcances_extra.add(("hermes-agent", PROXY))
+    _, texto, _ = executar(mundo, tmp_path)
+    assert resumo(texto)["A0.8"] == "FALHOU"
+
+
+def test_a08_outro_container_na_net_mcp_continua_falhando(mundo: Mundo, tmp_path: Path) -> None:
+    """A exceção é só pelo nome `hermes-agent`; qualquer outro (até hermes-agent-falso) segue proibido."""
+    mundo.fora["hermes-agent-falso"]["redes"]["plataforma_net-mcp"] = {
+        "NetworkID": "id-net-mcp",
+        "IPAddress": "10.231.10.51",
+    }
+    _, texto, _ = executar(mundo, tmp_path)
+    assert resumo(texto)["A0.8"] == "FALHOU"
+
+
 # --- A0.9 ------------------------------------------------------------------------------------------
 def test_a09_ntp_nao_sincronizado_falha(mundo: Mundo, tmp_path: Path) -> None:
     mundo.ntp = Resultado(0, "no\n")
@@ -894,6 +1053,9 @@ def _sem_up(host: FakeHost) -> bool:
         pytest.param("outra-rede", "10.231.3.0/25 ", id="subrede_dentro"),
         pytest.param("rede-grande", "10.231.0.0/16 ", id="subrede_contendo"),
         pytest.param("rede-dupla", "172.30.0.0/16 10.231.5.0/24 ", id="segunda_subrede"),
+        pytest.param("rede-mcp", "10.231.10.0/25 ", id="net_mcp_fixa"),
+        pytest.param("rede-ingest", "10.231.0.0/16 ", id="net_ingest_fixa_dentro_de_16"),
+        pytest.param("rede-ingest2", "10.231.11.0/24 ", id="net_ingest_fixa_igual"),
     ],
 )
 def test_colisao_com_rede_docker_de_outro_projeto_aborta(
@@ -912,6 +1074,8 @@ def test_colisao_com_rede_docker_de_outro_projeto_aborta(
         "10.231.4.0/24 dev br-abc123 proto kernel scope link src 10.231.4.1",
         "10.231.0.0/16 via 192.0.2.5 dev eth0",
         "10.231.2.7 dev eth0 scope link",
+        "10.231.10.0/24 dev br-mcp proto kernel scope link src 10.231.10.1",
+        "10.231.11.5 dev eth0 scope link",
     ],
 )
 def test_colisao_com_rota_do_host_aborta(rota: str, mundo: Mundo, tmp_path: Path) -> None:
