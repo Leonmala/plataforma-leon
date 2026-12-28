@@ -186,9 +186,9 @@ class FakeArmazem:
         self.esquecidos.append(("conversa", jid))
         return {"conversa": jid, "mensagens_apagadas": 0}
 
-    def esquecer_pessoa(self, id: str) -> dict[str, Any]:
-        self.esquecidos.append(("pessoa", id))
-        return {"pessoa": id, "mensagens_apagadas": 0}
+    def esquecer_pessoa(self, numero_ou_lid: str) -> dict[str, Any]:
+        self.esquecidos.append(("pessoa", numero_ou_lid))
+        return {"pessoa": numero_ou_lid, "mensagens_apagadas": 0}
 
     def fechar(self) -> None:
         self.fechado = True

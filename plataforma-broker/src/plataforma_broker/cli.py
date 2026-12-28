@@ -72,7 +72,7 @@ def config_do_ambiente(env: Mapping[str, str]) -> Config:
 def _abrir_armazem_real(cfg: Config) -> ArmazemLike:
     from plataforma_broker.armazem import Armazem  # tardio: só os comandos que precisam do banco o abrem
 
-    return Armazem(cfg.dados / "wa.db", dono_numero=cfg.dono_numero)
+    return Armazem(str(cfg.dados / "wa.db"), dono_numero=cfg.dono_numero)
 
 
 # --- servir os dois servidores no mesmo processo asyncio ---------------------------------------------------
