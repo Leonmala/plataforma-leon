@@ -62,6 +62,8 @@ def _post_urllib(url: str, corpo: Mapping[str, Any], token: str, timeout: float)
         with urllib.request.urlopen(pedido, timeout=timeout) as resp:  # noqa: S310
             bruto = resp.read(1_000_000)
     except urllib.error.HTTPError as e:
+        if e.code == 503:  # o mensageiro está sem conexão com o WhatsApp: nada foi enviado
+            raise ErroExecucao("mensageiro_desconectado") from None
         raise ErroExecucao(f"mensageiro_http_{e.code}") from None
     except (urllib.error.URLError, OSError, TimeoutError):
         raise ErroExecucao("mensageiro_indisponivel") from None

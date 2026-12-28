@@ -108,7 +108,7 @@ def config_do_ambiente(env: Mapping[str, str]) -> Config:
     if not grupo.endswith("@g.us"):
         raise ConfigInvalida("GRUPO_APROVACOES deve ser um grupo (@g.us)")
     chip: set[str] = set()
-    for item in env.get("CHIP_JIDS", "").split(","):
+    for item in _obrigatoria(env, "CHIP_JIDS").split(","):
         item = item.strip()
         if item:
             try:

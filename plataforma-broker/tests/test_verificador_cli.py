@@ -25,6 +25,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
         conteudo = TOKEN_EVENTOS if nome == "eventos" else f"token-{nome}-" + "z" * 20
         (tmp_path / f"{nome}.tok").write_text(conteudo + "\n")
     return {
+        "CHIP_JIDS": "5511000000000",
         "GRUPO_APROVACOES": "120363000000000003@g.us",
         "LEON_NUMERO": "5500000000000",
         "LEON_LID": "100000000000001",

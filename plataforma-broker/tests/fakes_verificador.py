@@ -17,6 +17,7 @@ GRUPO = "120363000000000003@g.us"
 LEON_NUMERO = "5500000000000"
 LEON_LID = "100000000000001"
 CHIP = "5511000000000@s.whatsapp.net"
+CHIP_LID = "100000000000077@lid"
 LEON_PN_JID = f"{LEON_NUMERO}@s.whatsapp.net"
 LEON_LID_JID = f"{LEON_LID}@lid"
 HASH_A = "ab12cd34" + "0" * 56
@@ -162,6 +163,7 @@ def config_teste(tmp: Path, **sobre: Any) -> Config:
         "token_postar": "p" * 24,
         "token_eventos": "e" * 24,
         "dados": tmp,
+        "chip_jids": frozenset({CHIP, CHIP_LID}),
     }
     base.update(sobre)
     return Config(**base)

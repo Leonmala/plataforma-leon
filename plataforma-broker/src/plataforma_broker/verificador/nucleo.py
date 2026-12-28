@@ -328,7 +328,12 @@ class Verificador:
         return f"cancelada:{motivo}"
 
     # --- integridade do grupo -----------------------------------------------------------------------------
-    def _participantes_ok(self, lista: object) -> bool:
+    def _participantes_ok(self, ev: Mapping[str, Any]) -> bool:
+        # `parcial` (consulta ao grupo falhou; a lista só traz o que o evento citou) não prova nada: violação.
+        # Só `parcial` ausente ou exatamente false passa (falha fechada para qualquer outro valor).
+        if "parcial" in ev and ev["parcial"] is not False:
+            return False
+        lista = ev.get("participantes")
         if not isinstance(lista, list):
             return False
         jids: set[str] = set()
@@ -337,13 +342,11 @@ class Verificador:
             if jid is None:
                 return False
             jids.add(jid)
-        extras = jids - self._cfg.leon_jids
-        if self._cfg.chip_jids:
-            return extras <= self._cfg.chip_jids
-        return len(extras) <= 1  # sem CHIP_JIDS configurado: o único estranho tolerado é o chip
+        # além do Leon só o chip (CHIP_JIDS: número E LID dele; o mensageiro manda os dois). Vazio: ninguém
+        return (jids - self._cfg.leon_jids) <= self._cfg.chip_jids
 
     def _participantes(self, ev: Mapping[str, Any]) -> str:
-        if self._participantes_ok(ev.get("participantes")):
+        if self._participantes_ok(ev):
             logger.info("participantes do grupo conferem")
             return "participantes_ok"
         self._cancelar_tudo("participantes_inesperados")

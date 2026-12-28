@@ -81,6 +81,7 @@ def _env(tmp_path: Path, **sobre: str) -> dict[str, str]:
     for nome in ("broker", "postar", "eventos"):
         (tmp_path / f"{nome}.tok").write_text(f"token-{nome}-" + "z" * 20 + "\n")
     env = {
+        "CHIP_JIDS": "5511000000000, 100000000000077@lid",
         "GRUPO_APROVACOES": "120363000000000003@g.us",
         "LEON_NUMERO": "5500000000000",
         "LEON_LID": "100000000000001",
@@ -128,6 +129,7 @@ def test_config_nao_vaza_token_no_repr(tmp_path: Path) -> None:
         "VERIFICADOR_BROKER_TOKEN_FILE",
         "VERIFICADOR_POSTAR_TOKEN_FILE",
         "MENSAGEIRO_EVENTOS_TOKEN_FILE",
+        "CHIP_JIDS",
     ],
 )
 def test_config_exige_cada_variavel(tmp_path: Path, nome: str) -> None:

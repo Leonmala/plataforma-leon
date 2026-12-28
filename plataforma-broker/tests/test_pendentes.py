@@ -244,6 +244,21 @@ def test_proxima_devolve_a_mais_antiga_criada(p: Pendentes, relogio: RelogioFake
     assert reapresentar is not None and reapresentar.id == primeira.id
 
 
+def test_proxima_reapresentar_prefere_a_apresentada_atual_sobre_a_criada_mais_antiga(
+    p: Pendentes, relogio: RelogioFake
+) -> None:
+    antiga = _criar(p, texto="1")
+    relogio.agora += 1
+    atual = _levar_a(p, _criar(p, texto="2"), "apresentada")
+    achada = p.proxima(incluir_apresentadas=True)
+    assert achada is not None and achada.id == atual.id  # a apresentada atual vem primeiro
+    sem_reapresentar = p.proxima()
+    assert sem_reapresentar is not None and sem_reapresentar.id == antiga.id
+    p.transitar(atual.id, "apresentada", "cancelada")
+    achada = p.proxima(incluir_apresentadas=True)
+    assert achada is not None and achada.id == antiga.id  # sem apresentada: a criada mais antiga
+
+
 def test_nao_apresentada_em_24h_expira(p: Pendentes, relogio: RelogioFake) -> None:
     pend = _criar(p)
     relogio.agora += DIA - 1

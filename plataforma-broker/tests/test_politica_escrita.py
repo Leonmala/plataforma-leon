@@ -17,7 +17,7 @@ escrita:
   whatsapp: true
   email: true
 gmail:
-  dominios: ["Exemplo.com", "outro.exemplo.org"]
+  dominios: ["exemplo.com", "outro.exemplo.org"]
 """
 
 
@@ -30,8 +30,15 @@ def _gravar(pasta: Path, texto: str, nome: str = "mkt.yaml") -> Path:
 def test_politica_de_escrita_carrega(tmp_path: Path) -> None:
     p = carregar_politica(_gravar(tmp_path, COMPLETA))
     assert p.escrita_whatsapp is True and p.escrita_email is True
-    assert p.gmail_dominios == ("exemplo.com", "outro.exemplo.org")  # minúsculos
+    assert p.gmail_dominios == ("exemplo.com", "outro.exemplo.org")
     assert {"wa_enviar", "mail_enviar", "minhas_pendentes"} <= set(p.ferramentas)
+
+
+def test_dominio_com_maiuscula_e_invalido_na_versao_do_gmail(tmp_path: Path) -> None:
+    # a validação de `gmail.dominios` é a do módulo Gmail (estrita): não normaliza maiúsculas
+    texto = COMPLETA.replace('"exemplo.com"', '"Exemplo.com"')
+    with pytest.raises(PoliticaInvalida, match="gmail.dominios"):
+        carregar_politica(_gravar(tmp_path, texto))
 
 
 def test_sem_escrita_o_padrao_e_negar(tmp_path: Path) -> None:

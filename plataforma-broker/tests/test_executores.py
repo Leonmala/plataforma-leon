@@ -152,13 +152,23 @@ def test_whatsapp_http_real_com_bearer_e_json(mensageiro_http: str) -> None:
     assert visto["corpo"] == {"pending_id": PID, "destino": GRUPO, "texto": "Olá"}
 
 
-@pytest.mark.parametrize("status", [400, 403, 500])
+@pytest.mark.parametrize("status", [400, 403, 409, 500])
 def test_whatsapp_http_status_de_erro_falha(mensageiro_http: str, status: int) -> None:
     _Mensageiro.status = status
     _Mensageiro.resposta = b'{"erro": "bloqueado"}'
     with pytest.raises(ErroExecucao) as e:
         ExecutorWhatsApp(mensageiro_http, TOKEN).executar(_snap_wa(), PID)
     assert e.value.codigo == f"mensageiro_http_{status}"
+    assert len(_Mensageiro.visto) == 1  # 403/409 (grupo de aprovações, estado incerto): sem nova tentativa
+
+
+def test_whatsapp_http_503_e_mensageiro_desconectado_sem_retentar(mensageiro_http: str) -> None:
+    _Mensageiro.status = 503
+    _Mensageiro.resposta = b'{"erro": "sem_conexao"}'
+    with pytest.raises(ErroExecucao) as e:
+        ExecutorWhatsApp(mensageiro_http, TOKEN).executar(_snap_wa(), PID)
+    assert e.value.codigo == "mensageiro_desconectado"
+    assert len(_Mensageiro.visto) == 1
 
 
 def test_whatsapp_http_corpo_que_nao_e_json_falha(mensageiro_http: str) -> None:

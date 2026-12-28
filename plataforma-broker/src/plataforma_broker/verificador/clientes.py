@@ -110,7 +110,9 @@ class BrokerHttp:
         return _requisitar(metodo, f"{self._base}{caminho}", self._token, corpo, self._timeout)
 
     def proxima(self) -> Proxima | None:
-        status, dados = self._chamar("GET", "/interno/proxima")
+        # reapresentar=1: a apresentada atual (se houver) vem antes da criada mais antiga; assim "mostrar"
+        # e um reinício do verificador recuperam a pendente já apresentada em vez de pular para a próxima
+        status, dados = self._chamar("GET", "/interno/proxima?reapresentar=1")
         if status == 204 or dados is None:
             return None
         if (

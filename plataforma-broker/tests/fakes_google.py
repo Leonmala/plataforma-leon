@@ -156,6 +156,10 @@ class FakeGoogle:
             if metodo == "POST" and partes.path.endswith("/messages/send"):
                 if dict(cabecalhos or {}).get("Authorization") != f"Bearer {self.access_valido}":
                     return RespostaHttp(401, {"error": {"code": 401}})
+                if self.status_gmail is not None:
+                    return RespostaHttp(
+                        self.status_gmail, {"error": {"message": "SEGREDO-DO-ERRO-DO-GOOGLE"}}
+                    )
                 return RespostaHttp(200, {"id": "5e17d0005e17d000", "threadId": "5e17d0005e17d000"})
             return self._gmail(partes.path, parse_qs(partes.query), dict(cabecalhos or {}))
         return RespostaHttp(404, {})

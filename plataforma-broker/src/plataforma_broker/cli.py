@@ -30,7 +30,9 @@ from plataforma_broker.executores import ClienteGmail as ClienteEnvioGmail
 from plataforma_broker.executores import Executor, ExecutorEmail, ExecutorWhatsApp
 from plataforma_broker.ferramentas_mail import FerramentasMail
 from plataforma_broker.gmail import ClienteGmail
-from plataforma_broker.google_auth import ContaGoogle, ErroGoogle, GoogleIndisponivel
+from plataforma_broker.gmail_envio import PostGmail
+from plataforma_broker.google_api import ApiGoogle
+from plataforma_broker.google_auth import ESCOPO_ENVIO, ContaGoogle, ErroGoogle, GoogleIndisponivel
 from plataforma_broker.google_http import Transporte, TransporteUrllib
 from plataforma_broker.ingest_api import criar_app_ingest
 from plataforma_broker.interno_api import TOKEN_TAMANHO_MINIMO, criar_app_interno
@@ -413,10 +415,27 @@ def _ler_token_de_arquivo(caminho: Path, nome: str) -> str:
     return token
 
 
-def _cliente_gmail(cfg: Config) -> ClienteEnvioGmail | None:
-    """Cliente real do Gmail: a integração liga aqui o módulo Gmail. Sem ele, e-mail aprovado falha com
-    `executor_indisponivel` (nada é enviado)."""
-    return None
+def _cliente_gmail(ctx: _Contexto) -> ClienteEnvioGmail | None:
+    """Cliente real de envio do Gmail (ApiGoogle: token com refresh, só hosts do Google, via proxy).
+
+    Sem token autorizado, ou sem o escopo de envio, devolve None: e-mail aprovado falha com
+    `executor_indisponivel` e nada é enviado. Lido na partida: depois de `google codigo`, reinicie o broker.
+    """
+    estado = ctx.conta.status()
+    if not estado.autorizado or ESCOPO_ENVIO not in estado.escopos:
+        return None
+    return PostGmail(ApiGoogle(ctx.conta, ctx.transporte))
+
+
+def _montar_executores(ctx: _Contexto, token_mensageiro: str | None) -> dict[str, Executor]:
+    """Executores do /interno: WhatsApp (token do mensageiro) e e-mail (token Google autorizado)."""
+    executores: dict[str, Executor] = {}
+    if token_mensageiro:
+        executores["wa_enviar"] = ExecutorWhatsApp(ctx.cfg.mensageiro_url, token_mensageiro)
+    cliente_gmail = _cliente_gmail(ctx)
+    if cliente_gmail is not None:
+        executores["mail_enviar"] = ExecutorEmail(cliente_gmail, conta=ctx.conta.status().conta)
+    return executores
 
 
 def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
@@ -445,15 +464,10 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
             if cfg.mensageiro_token_file
             else None
         )
-        executores: dict[str, Executor] = {}
-        if token_mensageiro:
-            executores["wa_enviar"] = ExecutorWhatsApp(cfg.mensageiro_url, token_mensageiro)
+        executores = _montar_executores(ctx, token_mensageiro)
     except ValueError as e:
         print(f"erro: {e}", file=sys.stderr)
         return RC_USO
-    cliente_gmail = _cliente_gmail(cfg)
-    if cliente_gmail is not None:
-        executores["mail_enviar"] = ExecutorEmail(cliente_gmail)
     tokens, auditoria, armazem = ctx.tokens, ctx.auditoria, ctx.armazem
     auditoria.registrar(
         "broker",

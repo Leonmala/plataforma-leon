@@ -255,7 +255,11 @@ class Pendentes:
         return [_de_linha(x) for x in linhas]
 
     def proxima(self, *, incluir_apresentadas: bool = False) -> Pendente | None:
-        """A pendente mais antiga ainda `criada` (ou `apresentada`, para reapresentar). Trava = nada."""
+        """A pendente mais antiga ainda `criada`. Trava = nada.
+
+        Com `incluir_apresentadas` (o verificador, para reapresentar depois dos 3 min ou de um reinício) a
+        apresentada atual vem primeiro; sem ela, a criada mais antiga. Nunca há duas apresentadas juntas.
+        """
         self.expirar()
         if self.trava_ativa():
             return None
@@ -263,7 +267,7 @@ class Pendentes:
         marcas = ",".join("?" for _ in estados)
         linhas = self._ler(
             f"SELECT {_COLUNAS} FROM pendentes WHERE estado IN ({marcas}) "  # noqa: S608
-            "ORDER BY criado_em, rowid LIMIT 1",
+            "ORDER BY (estado = 'apresentada') DESC, criado_em, rowid LIMIT 1",
             estados,
         )
         return _de_linha(linhas[0]) if linhas else None

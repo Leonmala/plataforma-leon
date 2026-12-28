@@ -7,6 +7,7 @@ import pytest
 from plataforma_broker.verificador.clientes import Resultado
 from tests.fakes_verificador import (
     CHIP,
+    CHIP_LID,
     GRUPO,
     HASH_A,
     HASH_B,
@@ -472,9 +473,68 @@ def test_com_chip_configurado_so_ele_e_tolerado(tmp_path: Path) -> None:
     )
 
 
-def test_sem_chip_configurado_dois_estranhos_pausam(c: Cenario) -> None:
-    ev = _participantes(LEON_PN_JID, CHIP, "5588888888888@s.whatsapp.net")
+def test_lista_real_do_mensageiro_com_numero_e_lid_do_leon_e_do_chip_passa(c: Cenario) -> None:
+    # o mensageiro manda TODOS os identificadores (número e LID) de cada membro, sem sufixo de aparelho
+    lista = [CHIP, CHIP_LID, LEON_LID_JID, LEON_PN_JID]
+    assert c.v.tratar_evento(_participantes(*lista)) == "participantes_ok"
+    assert c.estado.pausa() is None
+
+
+def test_chip_configurado_so_com_o_numero_deixa_o_lid_do_chip_como_estranho(tmp_path: Path) -> None:
+    c = Cenario(tmp_path, chip_jids=frozenset({CHIP}))
+    ev = _participantes(LEON_PN_JID, LEON_LID_JID, CHIP, CHIP_LID)
+    assert c.v.tratar_evento(ev) == "pausado:participantes"  # CHIP_JIDS precisa listar número E LID do chip
+
+
+def test_sem_chip_configurado_qualquer_extra_pausa(tmp_path: Path) -> None:
+    c = Cenario(tmp_path, chip_jids=frozenset())
+    assert c.v.tratar_evento(_participantes(LEON_PN_JID, LEON_LID_JID)) == "participantes_ok"
+    assert c.v.tratar_evento(_participantes(LEON_PN_JID, CHIP)) == "pausado:participantes"
+
+
+def test_participantes_parcial_e_violacao_cancela_e_pausa(c: Cenario) -> None:
+    c.apresentar()
+    ev = {
+        **_participantes(LEON_PN_JID, LEON_LID_JID, CHIP),
+        "parcial": True,
+    }  # lista incompleta: não prova nada
     assert c.v.tratar_evento(ev) == "pausado:participantes"
+    assert c.estado.pausa() == "participantes"
+    assert c.broker.chamou("cancelar") == [(PID_A, "participantes_inesperados")]
+    assert c.estado.apresentacao() is None
+
+
+@pytest.mark.parametrize("parcial", [1, "true", "false", [], {}])
+def test_parcial_com_valor_estranho_tambem_pausa(c: Cenario, parcial: object) -> None:
+    ev = {**_participantes(LEON_PN_JID, CHIP), "parcial": parcial}
+    assert c.v.tratar_evento(ev) == "pausado:participantes"
+
+
+def test_parcial_false_explicito_e_aceito(c: Cenario) -> None:
+    ev = {**_participantes(LEON_PN_JID, CHIP), "parcial": False}
+    assert c.v.tratar_evento(ev) == "participantes_ok"
+
+
+@pytest.mark.parametrize("tipo", ["edicao", "apagada"])
+def test_edicao_e_apagada_no_formato_do_mensageiro_sem_texto(c: Cenario, tipo: str) -> None:
+    a = c.apresentar()
+    ev = {
+        "tipo": tipo,
+        "remoteJid": GRUPO,
+        "participant": CHIP,
+        "participant_alt": None,
+        "fromMe": True,
+        "isForwarded": False,
+        "stanzaId_citada": None,
+        "msg_id": a.ids[0],
+        "texto": None,
+        "ts": 1_800_000_000,
+    }
+    assert c.v.tratar_evento(ev).startswith("cancelada:")
+    sem_campo = {k: v for k, v in ev.items() if k != "texto"}
+    a2 = c.apresentar(PID_B, HASH_B)
+    sem_campo["msg_id"] = a2.ids[0]
+    assert c.v.tratar_evento(sem_campo).startswith("cancelada:")
 
 
 def test_participante_com_sufixo_de_aparelho_conta_como_o_mesmo(c: Cenario) -> None:

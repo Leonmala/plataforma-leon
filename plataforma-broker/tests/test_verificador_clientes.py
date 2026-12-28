@@ -84,20 +84,20 @@ PROXIMA = {
 
 
 def test_proxima_com_bearer(srv: Servidor) -> None:
-    srv.respostas[("GET", "/interno/proxima")] = (200, PROXIMA, {})
+    srv.respostas[("GET", "/interno/proxima?reapresentar=1")] = (200, PROXIMA, {})
     p = BrokerHttp(srv.url + "/", TOKEN).proxima()
     assert p is not None and p.pending_id == PROXIMA["pending_id"] and p.previa["texto"] == "oi"
     assert srv.recebidos[0]["auth"] == f"Bearer {TOKEN}"
 
 
 def test_proxima_204_e_none(srv: Servidor) -> None:
-    srv.respostas[("GET", "/interno/proxima")] = (204, None, {})
+    srv.respostas[("GET", "/interno/proxima?reapresentar=1")] = (204, None, {})
     assert BrokerHttp(srv.url, TOKEN).proxima() is None
 
 
 @pytest.mark.parametrize("corpo", [[], {"pending_id": 1}, {**PROXIMA, "previa": "texto"}, b"nao e json"])
 def test_proxima_fora_do_formato(srv: Servidor, corpo: Any) -> None:
-    srv.respostas[("GET", "/interno/proxima")] = (200, corpo, {})
+    srv.respostas[("GET", "/interno/proxima?reapresentar=1")] = (200, corpo, {})
     with pytest.raises(ErroCliente):
         BrokerHttp(srv.url, TOKEN).proxima()
 
@@ -139,11 +139,11 @@ def test_aprovar_sem_estado_na_resposta(srv: Servidor) -> None:
 
 
 def test_nao_segue_redirecionamento_nem_manda_token_adiante(srv: Servidor) -> None:
-    srv.respostas[("GET", "/interno/proxima")] = (302, None, {"Location": "/outro"})
+    srv.respostas[("GET", "/interno/proxima?reapresentar=1")] = (302, None, {"Location": "/outro"})
     srv.respostas[("GET", "/outro")] = (200, PROXIMA, {})
     with pytest.raises(ErroCliente, match="http_302"):
         BrokerHttp(srv.url, TOKEN).proxima()
-    assert [r["caminho"] for r in srv.recebidos] == ["/interno/proxima"]
+    assert [r["caminho"] for r in srv.recebidos] == ["/interno/proxima?reapresentar=1"]
 
 
 def test_servidor_fora_do_ar_e_erro_cliente() -> None:
