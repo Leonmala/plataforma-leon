@@ -39,7 +39,7 @@ def test_whatsapp_omitido_nega_tudo(tmp_path: Path) -> None:
 
 
 INVALIDAS = {
-    "chave_desconhecida_topo": "agente: x\nferramentas: [wa_search]\ngmail: {}\n",
+    "chave_desconhecida_topo": "agente: x\nferramentas: [wa_search]\ncalendario: {}\n",
     "chave_desconhecida_whatsapp": "agente: x\nferramentas: [wa_search]\nwhatsapp:\n  tudo: true\n",
     "ferramenta_desconhecida": "agente: x\nferramentas: [wa_search, mail_send]\n",
     "ferramentas_ausente": "agente: x\n",
