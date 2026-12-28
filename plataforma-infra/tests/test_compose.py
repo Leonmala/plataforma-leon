@@ -1,9 +1,11 @@
-"""Testes de configuração do compose da plataforma (fase 0, tarefa 3; aceites A0.4, A0.5, A0.6b, A0.8).
+"""Testes de configuração do compose da plataforma (fase 0, aceites A0.4, A0.5, A0.6b, A0.8) e do MVP
+do arquivo WhatsApp (broker e arquivador reais: build, IPs fixos, escuta só no IP da rede de cada um).
 
-Só leem o arquivo: o comportamento real (leitura cruzada, egress, restart) é provado no host
-por verificar/fase-0.sh.
+Só leem os arquivos: o comportamento real (leitura cruzada, egress, restart, build) é provado no host
+por verificar/fase-0.sh e verificar/wa-mvp.sh.
 """
 
+import ipaddress
 import re
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,12 @@ EGRESS = {
 }
 
 PROXY_URL = "http://egress-proxy:3128"
+RAIZ_REPO = COMPOSE.parents[1]
+REAIS = {
+    "broker": {"pasta": "plataforma-broker", "uid": "10001"},
+    "arquivador": {"pasta": "wa-dispositivos", "uid": "10003"},
+}
+PLACEHOLDERS = SERVICOS - set(REAIS) - {"egress-proxy"}
 
 
 @pytest.fixture(scope="module")
@@ -147,8 +155,14 @@ def test_sem_portas_publicadas(servicos: dict[str, dict[str, Any]]) -> None:
 
 
 def test_imagens_fixadas_por_digest(servicos: dict[str, dict[str, Any]]) -> None:
+    """Imagem de terceiros: tag + digest. Serviço com build: sem `image` (a base é fixada no Dockerfile)."""
     for nome, s in servicos.items():
-        assert re.search(r"@sha256:[0-9a-f]{64}$", s["image"]), nome
+        if nome in REAIS:
+            assert "image" not in s, nome
+            assert s.get("build"), nome
+        else:
+            assert re.search(r"@sha256:[0-9a-f]{64}$", s["image"]), nome
+            assert "build" not in s, nome
 
 
 def test_clientes_saem_so_pelo_proxy(servicos: dict[str, dict[str, Any]]) -> None:
@@ -210,9 +224,8 @@ def test_limite_de_processos(servicos: dict[str, dict[str, Any]]) -> None:
 
 
 def test_containers_vazios_sem_shell_nem_interpolacao(servicos: dict[str, dict[str, Any]]) -> None:
-    for nome, s in servicos.items():
-        if nome == "egress-proxy":
-            continue
+    for nome in PLACEHOLDERS:
+        s = servicos[nome]
         assert s.get("init") is True, nome
         assert s.get("entrypoint") == ["sleep", "2147483647"], nome
 
@@ -256,3 +269,188 @@ def test_proxy_sem_tmpfs_do_pebble_e_com_init(servicos: dict[str, dict[str, Any]
 
 def test_squid_repete_max_filedescriptors(squid: list[str]) -> None:
     assert "max_filedescriptors 1024" in squid
+
+
+# --- MVP do arquivo WhatsApp: serviços reais
+def _dockerfile(nome: str) -> str:
+    return (RAIZ_REPO / REAIS[nome]["pasta"] / "Dockerfile").read_text()
+
+
+def _env(servicos: dict[str, dict[str, Any]], nome: str) -> dict[str, str]:
+    env = servicos[nome]["environment"]
+    assert isinstance(env, dict)
+    return {k: str(v) for k, v in env.items()}
+
+
+def _ip_na_rede(servicos: dict[str, dict[str, Any]], nome: str, rede: str) -> str:
+    redes = servicos[nome]["networks"]
+    assert isinstance(redes, dict), f"{nome}: redes na forma de mapa para fixar o IP"
+    return str(redes[rede]["ipv4_address"])
+
+
+@pytest.mark.parametrize("nome", sorted(REAIS))
+def test_servico_real_tem_build_user_e_dockerfile(servicos: dict[str, dict[str, Any]], nome: str) -> None:
+    s = servicos[nome]
+    pasta = REAIS[nome]["pasta"]
+    assert s["user"] == f"{REAIS[nome]['uid']}:{REAIS[nome]['uid']}"
+    assert s["build"]["dockerfile"] == "Dockerfile"
+    contexto = (COMPOSE.parent / s["build"]["context"]).resolve()
+    assert contexto == RAIZ_REPO / pasta
+    assert (contexto / "Dockerfile").is_file() and (contexto / ".dockerignore").is_file()
+    assert s.get("init") is True
+    assert "entrypoint" not in s, (
+        "o comando vem do CMD do Dockerfile (python -m plataforma_broker serve / node)"
+    )
+    assert "command" not in s
+
+
+@pytest.mark.parametrize("nome", sorted(REAIS))
+def test_dockerfile_base_fixada_usuario_e_comando(nome: str) -> None:
+    texto = _dockerfile(nome)
+    uid = REAIS[nome]["uid"]
+    base = "python:3.12" if nome == "broker" else "node:20"
+    assert re.search(rf"^ARG \w+={re.escape(base)}[\w.]*-slim@sha256:[0-9a-f]{{64}}$", texto, re.MULTILINE)
+    froms = re.findall(r"^FROM (\S+)", texto, re.MULTILINE)
+    assert froms and all(f.startswith("${") for f in froms), "toda etapa parte da base fixada pelo ARG"
+    assert not re.search(r"^FROM .*:latest", texto, re.MULTILINE)
+    assert re.search(rf"^USER {uid}:{uid}$", texto, re.MULTILINE)
+    assert f"--uid {uid}" in texto
+    assert "curl" not in texto and "wget" not in texto and "ADD http" not in texto
+    assert "sudo" not in texto and "chmod 777" not in texto
+    ultimo_from = texto.rindex("\nFROM ")
+    assert texto.rindex("\nUSER ") > ultimo_from, "o USER fica na etapa final"
+    if nome == "broker":
+        assert 'CMD ["python", "-m", "plataforma_broker", "serve"]' in texto
+        assert "uv sync --locked --no-dev" in texto
+        assert re.search(r"COPY --from=ghcr\.io/astral-sh/uv:\d+\.\d+\.\d+@sha256:[0-9a-f]{64} ", texto)
+        assert "DADOS_DIR=/dados" in texto
+    else:
+        assert 'CMD ["node", "dist/arquivador/main.js"]' in texto
+        assert "npm ci --omit=dev" in texto and "npm run build" in texto
+        assert "COPY --from=build /app/dist ./dist" in texto
+        assert re.search(r"^RUN npm ci --no-audit", texto, re.MULTILINE)
+
+
+@pytest.mark.parametrize("nome", sorted(REAIS))
+def test_dockerignore_so_deixa_entrar_o_necessario(nome: str) -> None:
+    linhas = [
+        ln.strip()
+        for ln in (RAIZ_REPO / REAIS[nome]["pasta"] / ".dockerignore").read_text().splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
+    assert linhas[0] == "*", "nega tudo e libera só o necessário (nunca .env, sessões, dados)"
+    liberados = {ln[1:] for ln in linhas if ln.startswith("!")}
+    assert "src/" in liberados
+    assert not {x for x in liberados if x.startswith((".env", "data", "sessions", ".git"))}
+
+
+def test_broker_escuta_so_no_ip_de_cada_rede(
+    compose: dict[str, Any], servicos: dict[str, dict[str, Any]]
+) -> None:
+    env = _env(servicos, "broker")
+    ip_mcp = _ip_na_rede(servicos, "broker", "net-mcp")
+    ip_ingest = _ip_na_rede(servicos, "broker", "net-ingest")
+    assert env["MCP_HOST"] == ip_mcp and env["INGEST_HOST"] == ip_ingest
+    assert (env["MCP_PORT"], env["INGEST_PORT"]) == ("8700", "8701")
+    assert env["DADOS_DIR"] == "/dados"
+    assert ip_mcp != ip_ingest
+    for rede, ip in (("net-mcp", ip_mcp), ("net-ingest", ip_ingest)):
+        sub = ipaddress.ip_network(compose["networks"][rede]["ipam"]["config"][0]["subnet"])
+        assert ipaddress.ip_address(ip) in sub and ipaddress.ip_address(ip) != sub.network_address + 1, rede
+    for host in (env["MCP_HOST"], env["INGEST_HOST"]):
+        assert host not in ("0.0.0.0", "::", "")  # noqa: S104
+
+
+def test_subredes_fixas_nao_colidem(compose: dict[str, Any]) -> None:
+    subs = {
+        nome: ipaddress.ip_network(r["ipam"]["config"][0]["subnet"])
+        for nome, r in compose["networks"].items()
+        if r.get("ipam")
+    }
+    assert {"net-mcp", "net-ingest"} <= set(subs)
+    todas = list(subs.values())
+    for i, a in enumerate(todas):
+        for b in todas[i + 1 :]:
+            assert not a.overlaps(b), (a, b)
+
+
+def test_arquivador_fala_com_o_broker_so_pela_ingest(servicos: dict[str, dict[str, Any]]) -> None:
+    env = _env(servicos, "arquivador")
+    ip_ingest = _ip_na_rede(servicos, "broker", "net-ingest")
+    assert env["BROKER_INGEST_URL"] == f"http://{ip_ingest}:{_env(servicos, 'broker')['INGEST_PORT']}"
+    assert env["INGEST_TOKEN_FILE"] == "/dados/ingest-token"  # noqa: S105 (caminho, não segredo)
+    assert env["SESSAO_DIR"] == "/dados/sessao" and env["FILA_DIR"] == "/dados/fila"
+    assert ip_ingest in env["NO_PROXY"].split(","), "o broker é falado direto, nunca pelo proxy"
+    assert env["HTTPS_PROXY"] == PROXY_URL
+    assert redes_do(servicos["arquivador"]) == {"net-ingest", "egress-arquivador"}
+    assert "net-mcp" not in redes_do(servicos["arquivador"])
+
+
+def test_so_o_broker_fala_com_a_net_mcp_e_a_net_ingest(servicos: dict[str, dict[str, Any]]) -> None:
+    """hermes-operadores (e qualquer serviço futuro) não alcança a ingest: ela só tem arquivador e broker."""
+    for nome, s in servicos.items():
+        redes = redes_do(s)
+        if nome not in ("arquivador", "broker"):
+            assert "net-ingest" not in redes, nome
+        if nome not in ("hermes-operadores", "broker"):
+            assert "net-mcp" not in redes, nome
+    assert {n for n, s in servicos.items() if "net-ingest" in redes_do(s)} == {"arquivador", "broker"}
+
+
+def test_numeros_vem_do_env_do_host_nunca_literais(servicos: dict[str, dict[str, Any]]) -> None:
+    assert _env(servicos, "broker")["DONO_NUMERO"] == "${DONO_NUMERO:-}"
+    assert _env(servicos, "arquivador")["PAREAR_NUMERO"] == "${PAREAR_NUMERO:-}"
+    for nome in REAIS:
+        for chave, valor in _env(servicos, nome).items():
+            assert not re.search(r"\d{10,}", valor), f"{nome}.{chave}: número literal no compose"
+            assert not re.search(r"(?i)token|senha|secret", chave) or chave.endswith("_FILE"), (nome, chave)
+
+
+def test_env_do_host_esta_no_gitignore() -> None:
+    linhas = {ln.strip() for ln in (RAIZ_REPO / ".gitignore").read_text().splitlines()}
+    assert ".env" in linhas and ".env.*" in linhas
+    assert not (COMPOSE.parent / ".env").exists() or ".env" in linhas
+
+
+def test_arquivador_espera_o_proxy_e_nao_publica_nada(servicos: dict[str, dict[str, Any]]) -> None:
+    dep = servicos["arquivador"]["depends_on"]
+    assert dep["egress-proxy"]["condition"] == "service_healthy"
+    for nome in REAIS:
+        assert "ports" not in servicos[nome] and "expose" not in servicos[nome], nome
+
+
+def test_healthcheck_do_broker_sem_curl_e_do_arquivador_sem_shell(
+    servicos: dict[str, dict[str, Any]],
+) -> None:
+    broker = servicos["broker"]["healthcheck"]["test"]
+    assert broker[:3] == ["CMD", "python", "-c"] and "socket" in broker[3]
+    assert "MCP_HOST" in broker[3] and "INGEST_HOST" in broker[3]
+    assert "curl" not in " ".join(broker)
+    arquivador = servicos["arquivador"]["healthcheck"]["test"]
+    assert arquivador[:2] == ["CMD", "node"]
+    for nome in REAIS:
+        hc = servicos[nome]["healthcheck"]
+        assert hc.get("start_period"), nome
+        assert "$" not in " ".join(hc["test"]), "o compose interpolaria o $"
+
+
+def test_pids_limit_dos_reais_continua_baixo(servicos: dict[str, dict[str, Any]]) -> None:
+    for nome in REAIS:
+        assert 0 < servicos[nome]["pids_limit"] <= 128, nome
+
+
+def _dominio_cobre(padrao: str, host: str) -> bool:
+    """dstdomain do squid: `.x.y` cobre x.y e todos os subdomínios; sem ponto, só o host exato."""
+    if padrao.startswith("."):
+        return host == padrao[1:] or host.endswith(padrao)
+    return host == padrao
+
+
+@pytest.mark.parametrize(
+    "host", ["web.whatsapp.com", "g.whatsapp.net", "mmg.whatsapp.net", "static.whatsapp.net"]
+)
+def test_proxy_cobre_os_hosts_do_websocket_do_whatsapp(squid: list[str], host: str) -> None:
+    dominios = acls(squid)["dst_arquivador"][1]
+    assert any(_dominio_cobre(d, host) for d in dominios), host
+    assert not any(_dominio_cobre(d, "example.com") for d in dominios)
+    assert not any(_dominio_cobre(d, "raw.githubusercontent.com") for d in dominios)
