@@ -400,10 +400,12 @@ def _validar(bruto: object, i: int) -> _Evento:
         )
     if tipo == "edicao":
         _ts(d, "ts", i, obrigatorio=False)
+        if "texto" not in d:  # o campo é obrigatório; null é aceito (edição sem texto)
+            raise EventoInvalido(i, "'texto' é obrigatório")
         return _EvEdicao(
             _id_obrigatorio(d, "msg_id", i),
             _jid_do_evento(d, "chat_jid", i),
-            _texto_obrigatorio(d, "texto", i),
+            (_texto_opcional(d, "texto", i) or ""),  # edição sem texto chega como null do arquivador
         )
     if tipo == "apagada":
         return _EvApagada(_id_obrigatorio(d, "msg_id", i), _jid_do_evento(d, "chat_jid", i))

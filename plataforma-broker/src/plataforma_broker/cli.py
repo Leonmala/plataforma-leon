@@ -306,6 +306,10 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
     )  # política inválida: o serviço não sobe (antes de abrir qualquer coisa)
     if politicas is None:
         return RC_USO
+    if not cfg.dono_numero:
+        # sem o número do dono, ele contaria como "membro" e poderia abrir o privado consigo mesmo
+        print("erro: DONO_NUMERO não definido; o broker não sobe sem ele", file=sys.stderr)
+        return RC_USO
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr
     )

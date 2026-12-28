@@ -139,3 +139,10 @@ def test_aprovacoes_nunca_gravado(sistema: tuple[Armazem, FerramentasWa]) -> Non
     arm, _ = sistema
     assert all(c["nome"] != "Aprovações" for c in arm.conversas(None))
     assert arm.buscar("codigo", {G_APROV}) == []
+
+
+def test_edicao_sem_texto_do_arquivador_e_aceita(sistema: tuple[Armazem, FerramentasWa]) -> None:
+    arm, fer = sistema
+    aceitos, _ = arm.aplicar_eventos([{"tipo": "edicao", "msg_id": "m1", "chat_jid": G, "texto": None}])
+    assert aceitos == 1
+    assert fer.search("mkt-powerdente", "orçamento")["itens"] == []

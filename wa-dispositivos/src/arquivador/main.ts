@@ -61,7 +61,7 @@ async function main(): Promise<void> {
     throw e;
   }
   const log = pino({ level: cfg.nivelLog });
-  const logBaileys = pino({ level: "warn" });
+  const logBaileys = pino({ level: "error" }); // warn pode logar JIDs/números
   for (const d of [cfg.sessaoDir, cfg.filaDir]) mkdirSync(d, { recursive: true, mode: 0o700 });
 
   // ---- exclusões: última lista conhecida em disco; depois, broker na partida e a cada 5 min

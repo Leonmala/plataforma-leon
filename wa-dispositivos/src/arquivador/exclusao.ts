@@ -11,7 +11,7 @@ export const NOMES_SEMPRE_EXCLUIDOS = ["Aprovações"];
 /** Nome sem acento, sem caixa e com espaços normalizados. */
 export function normalizarNome(nome: string): string {
   return nome
-    .normalize("NFD")
+    .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .replace(/\s+/gu, " ")
     .trim()

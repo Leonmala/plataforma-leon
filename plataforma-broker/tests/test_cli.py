@@ -151,6 +151,12 @@ def test_serve_com_politica_invalida_sai_com_erro(ctx: Ctx, capsys: pytest.Captu
     assert "ruim.yaml" in capsys.readouterr().err
 
 
+def test_serve_sem_dono_numero_nao_sobe(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    del ctx.env["DONO_NUMERO"]
+    assert ctx.rodar("serve") != 0
+    assert "DONO_NUMERO" in capsys.readouterr().err
+
+
 def test_python_dash_m_serve_com_politica_invalida(tmp_path: Path) -> None:
     (tmp_path / "politicas").mkdir()
     (tmp_path / "politicas" / "x.yaml").write_text("agente: x\nferramentas: [xpto]\nsurpresa: 1\n")
