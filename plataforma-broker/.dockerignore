@@ -1,0 +1,7 @@
+# contexto de build mínimo: só pyproject.toml, uv.lock e src/ entram na imagem
+*
+!pyproject.toml
+!uv.lock
+!src/
+**/__pycache__
+**/*.pyc

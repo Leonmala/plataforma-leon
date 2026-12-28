@@ -1,4 +1,7 @@
-# Compose da plataforma-leon (fase 0: containers VAZIOS, só isolamento). Spec: specs/fase-0-fundacao.md.
+# Compose da plataforma-leon. Fase 0: containers VAZIOS (placeholders) só para provar isolamento (specs/fase-0-fundacao.md).
+# MVP do arquivo WhatsApp (specs/fase-2-3-mvp-wa.md): broker e arquivador são os serviços REAIS (build local, ver
+# plataforma-broker/Dockerfile e wa-dispositivos/Dockerfile); os demais seguem placeholders até suas fases.
+# DONO_NUMERO e PAREAR_NUMERO vêm do arquivo .env ao lado deste compose (NÃO versionado; escrito por deploy/wa-mvp.sh).
 # Cada serviço: UID próprio, raiz somente leitura, sem capabilities, volume próprio, sem portas publicadas.
 # Redes por par (internal: true). Internet só pelo egress-proxy (squid), com lista de domínios por cliente.
 # Testes de configuração: plataforma-infra/tests/test_compose.py. Prova real no host: verificar/fase-0.sh.
@@ -29,17 +32,43 @@ x-vazio: &vazio
 
 services:
   broker:
-    # guarda: banco WA/FTS, cofre, tokens OAuth, políticas, auditoria
-    <<: *vazio
+    # guarda: banco WA/FTS, cofre, tokens, políticas, auditoria. MCP (8700) só no IP da net-mcp; ingest (8701) só no
+    # IP da net-ingest: a rede do MCP não alcança o ingest (os IPs fixos abaixo são os de MCP_HOST/INGEST_HOST).
+    <<: *endurecido
+    build: {context: ../plataforma-broker, dockerfile: Dockerfile}
+    init: true
+    pids_limit: 128
     user: "10001:10001"
-    networks: [net-mcp, net-ingest, net-ingest-midia, net-interno, egress-broker]
+    networks:
+      net-mcp: {ipv4_address: 10.231.10.2}
+      net-ingest: {ipv4_address: 10.231.11.2}
+      net-ingest-midia: {}
+      net-interno: {}
+      egress-broker: {}
     environment:
+      DADOS_DIR: /dados
+      MCP_HOST: 10.231.10.2
+      MCP_PORT: "8700"
+      INGEST_HOST: 10.231.11.2
+      INGEST_PORT: "8701"
+      DONO_NUMERO: ${DONO_NUMERO:-}
       HTTPS_PROXY: http://egress-proxy:3128
       https_proxy: http://egress-proxy:3128
       NO_PROXY: localhost,127.0.0.1
     volumes:
       - {type: volume, source: broker-dados, target: /dados}
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+    healthcheck:
+      # sem curl na imagem slim: conecta nas duas portas do próprio processo (nos IPs de MCP_HOST/INGEST_HOST)
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, socket; [socket.create_connection((os.environ[h], int(os.environ[p])), 3).close() for h, p in (('MCP_HOST', 'MCP_PORT'), ('INGEST_HOST', 'INGEST_PORT'))]"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   verificador:
     # guarda: semente TOTP, estado das aprovações (SEM saída para a internet)
@@ -51,17 +80,36 @@ services:
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
 
   arquivador:
-    # guarda: sessão Baileys do número do Leon
-    <<: *vazio
+    # guarda: sessão Baileys do número do Leon. Só LÊ o WhatsApp; fala com o broker na net-ingest (8701) e com o
+    # WhatsApp pelo egress-proxy. NÃO está na net-mcp.
+    <<: *endurecido
+    build: {context: ../wa-dispositivos, dockerfile: Dockerfile}
+    init: true
+    pids_limit: 128
     user: "10003:10003"
+    depends_on:
+      egress-proxy: {condition: service_healthy}
     networks: [net-ingest, egress-arquivador]
     environment:
+      BROKER_INGEST_URL: http://10.231.11.2:8701
+      INGEST_TOKEN_FILE: /dados/ingest-token
+      SESSAO_DIR: /dados/sessao
+      FILA_DIR: /dados/fila
+      PAREAR_NUMERO: ${PAREAR_NUMERO:-}
+      HOME: /tmp
       HTTPS_PROXY: http://egress-proxy:3128
       https_proxy: http://egress-proxy:3128
-      NO_PROXY: localhost,127.0.0.1
+      NO_PROXY: localhost,127.0.0.1,10.231.11.2
     volumes:
       - {type: volume, source: arquivador-sessao, target: /dados}
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+    healthcheck:
+      # o arquivador não escuta porta: o teste só prova que o node responde; o estado real vem do log ("conectado")
+      test: ["CMD", "node", "-e", "process.exit(0)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
 
   midia-worker:
     # guarda: nada persistente
@@ -125,10 +173,14 @@ services:
       retries: 3
 
 networks:
-  net-mcp:  # hermes-operadores↔broker
+  net-mcp:  # hermes-operadores↔broker (no MVP o hermes-agent também entra, via `docker network connect`)
     internal: true
+    ipam:
+      config: [{subnet: 10.231.10.0/24}]
   net-ingest:  # arquivador↔broker
     internal: true
+    ipam:
+      config: [{subnet: 10.231.11.0/24}]
   net-ingest-midia:  # midia-worker↔broker
     internal: true
   net-interno:  # verificador↔broker

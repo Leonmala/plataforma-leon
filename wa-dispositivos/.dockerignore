@@ -1,0 +1,6 @@
+# contexto de build mínimo: o código e os arquivos de dependência
+*
+!package.json
+!package-lock.json
+!tsconfig*.json
+!src/

@@ -1,0 +1,385 @@
+"""CLI do broker: `python -m plataforma_broker <comando>` (só via `docker compose exec broker ...` no host).
+
+Config por variáveis de ambiente: DADOS_DIR (/dados), MCP_HOST, MCP_PORT (8700), INGEST_HOST,
+INGEST_PORT (8701), DONO_NUMERO. A saída de `token emitir` é só o token (uma vez, em stdout).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import signal
+import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from starlette.applications import Starlette
+
+from plataforma_broker.auditoria import Auditoria
+from plataforma_broker.ingest_api import criar_app_ingest
+from plataforma_broker.mcp_server import canonico_padrao, criar_app_mcp
+from plataforma_broker.politica import Politica, PoliticaInvalida, carregar_politicas
+from plataforma_broker.protocolos import ArmazemLike
+from plataforma_broker.tokens import TIPOS, Tokens
+
+logger = logging.getLogger("plataforma_broker")
+
+RC_USO = 2
+ESPERA_ENCERRAMENTO = 20.0
+
+
+@dataclass(frozen=True)
+class Config:
+    dados: Path
+    mcp_host: str
+    mcp_port: int
+    ingest_host: str
+    ingest_port: int
+    dono_numero: str | None
+
+
+def _porta(env: Mapping[str, str], nome: str, padrao: int) -> int:
+    bruto = env.get(nome, "").strip()
+    if not bruto:
+        return padrao
+    try:
+        valor = int(bruto)
+    except ValueError:
+        raise ValueError(f"{nome} deve ser um número de porta") from None
+    if not 1 <= valor <= 65535:
+        raise ValueError(f"{nome} fora do intervalo 1-65535")
+    return valor
+
+
+def config_do_ambiente(env: Mapping[str, str]) -> Config:
+    return Config(
+        dados=Path(env.get("DADOS_DIR", "").strip() or "/dados"),
+        mcp_host=env.get("MCP_HOST", "").strip() or "127.0.0.1",
+        mcp_port=_porta(env, "MCP_PORT", 8700),
+        ingest_host=env.get("INGEST_HOST", "").strip() or "127.0.0.1",
+        ingest_port=_porta(env, "INGEST_PORT", 8701),
+        dono_numero=env.get("DONO_NUMERO", "").strip() or None,
+    )
+
+
+def _abrir_armazem_real(cfg: Config) -> ArmazemLike:
+    from plataforma_broker.armazem import Armazem  # tardio: só os comandos que precisam do banco o abrem
+
+    return Armazem(str(cfg.dados / "wa.db"), dono_numero=cfg.dono_numero)
+
+
+# --- servir os dois servidores no mesmo processo asyncio ---------------------------------------------------
+class _Servidor(uvicorn.Server):
+    """uvicorn.Server sem captura própria de sinais (com dois servidores, quem trata sinais é `servir`)."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+async def _rodar(servidor: _Servidor, nome: str) -> int:
+    try:
+        await servidor.serve()
+    except SystemExit as e:  # uvicorn encerra assim quando não consegue subir (porta ocupada, lifespan)
+        logger.error("servidor %s não subiu (código %s)", nome, e.code)
+        return e.code if isinstance(e.code, int) and e.code != 0 else 1
+    return 0
+
+
+async def servir(
+    cfg: Config,
+    mcp_app: Starlette,
+    ingest_app: Starlette,
+    *,
+    parar: asyncio.Event | None = None,
+    instalar_sinais: bool = True,
+) -> int:
+    """Sobe MCP (MCP_HOST:MCP_PORT) e ingest (INGEST_HOST:INGEST_PORT). 0 = encerrou a pedido; 1 = falha."""
+    parar = parar if parar is not None else asyncio.Event()
+
+    def servidor(app: Starlette, host: str, porta: int) -> _Servidor:
+        config = uvicorn.Config(
+            app, host=host, port=porta, access_log=False, server_header=False, timeout_graceful_shutdown=5
+        )
+        return _Servidor(config)
+
+    mcp = servidor(mcp_app, cfg.mcp_host, cfg.mcp_port)
+    ingest = servidor(ingest_app, cfg.ingest_host, cfg.ingest_port)
+    loop = asyncio.get_running_loop()
+    sinais = (signal.SIGINT, signal.SIGTERM) if instalar_sinais else ()
+    for s in sinais:
+        loop.add_signal_handler(s, parar.set)
+    tarefas = [
+        asyncio.create_task(_rodar(mcp, "mcp")),
+        asyncio.create_task(_rodar(ingest, "ingest")),
+    ]
+    espera = asyncio.create_task(parar.wait())
+    try:
+        await asyncio.wait([*tarefas, espera], return_when=asyncio.FIRST_COMPLETED)
+        pedido = parar.is_set()
+        mcp.should_exit = True
+        ingest.should_exit = True
+        try:
+            codigos = await asyncio.wait_for(asyncio.gather(*tarefas), ESPERA_ENCERRAMENTO)
+        except TimeoutError:
+            logger.error("encerramento demorou mais de %.0fs", ESPERA_ENCERRAMENTO)
+            return 1
+        return 0 if pedido and not any(codigos) else 1
+    finally:
+        espera.cancel()
+        for t in tarefas:
+            if not t.done():
+                t.cancel()
+        for s in sinais:
+            loop.remove_signal_handler(s)
+
+
+# --- comandos -----------------------------------------------------------------------------------------------
+class _Contexto:
+    def __init__(
+        self,
+        cfg: Config,
+        abrir_armazem: Callable[[Config], ArmazemLike],
+        canonico: Callable[[str], str],
+    ) -> None:
+        self.cfg = cfg
+        self.canonico = canonico
+        self._abrir = abrir_armazem
+        self._armazem: ArmazemLike | None = None
+        self._tokens: Tokens | None = None
+        self._auditoria: Auditoria | None = None
+
+    @property
+    def tokens(self) -> Tokens:
+        if self._tokens is None:
+            self._tokens = Tokens(self.cfg.dados / "tokens.db")
+        return self._tokens
+
+    @property
+    def auditoria(self) -> Auditoria:
+        if self._auditoria is None:
+            self._auditoria = Auditoria(self.cfg.dados)
+        return self._auditoria
+
+    @property
+    def armazem(self) -> ArmazemLike:
+        if self._armazem is None:
+            self._armazem = self._abrir(self.cfg)
+        return self._armazem
+
+    def fechar(self) -> None:
+        if self._armazem is not None:
+            self._armazem.fechar()
+
+    def auditar(
+        self, comando: str, recursos: Sequence[str] = (), args: Mapping[str, Any] | None = None
+    ) -> None:
+        self.auditoria.registrar("cli", f"cli.{comando}", "permitido", "ok", recursos, args)
+
+
+def _erro(mensagem: str) -> int:
+    print(f"erro: {mensagem}", file=sys.stderr)
+    return RC_USO
+
+
+def _json(valor: Any) -> str:
+    return json.dumps(valor, ensure_ascii=False, default=str)
+
+
+def _cmd_token_emitir(ctx: _Contexto, args: argparse.Namespace) -> int:
+    try:
+        token = ctx.tokens.emitir(args.agente, tipo=args.tipo)
+    except ValueError as e:
+        return _erro(str(e))
+    ctx.auditar(f"token_emitir:{args.agente}", args={"tipo": args.tipo})
+    print(token)
+    return 0
+
+
+def _cmd_token_revogar(ctx: _Contexto, args: argparse.Namespace) -> int:
+    n = ctx.tokens.revogar(args.agente)
+    ctx.auditar(f"token_revogar:{args.agente}", args={"revogados": n})
+    print(f"{n} token(s) revogado(s)")
+    return 0 if n else 1
+
+
+def _cmd_conversas(ctx: _Contexto, args: argparse.Namespace) -> int:
+    for c in ctx.armazem.conversas(None):
+        tipo = "grupo" if c.get("grupo") else "privada"
+        print(f"{c['chat']}\t{c.get('nome') or '-'}\t{tipo}\t{c.get('total_msgs', 0)}")
+    return 0
+
+
+def _cmd_exclusoes_listar(ctx: _Contexto, args: argparse.Namespace) -> int:
+    ex = ctx.armazem.exclusoes()
+    for jid in ex.get("jids", []):
+        print(f"jid\t{jid}")
+    for nome in ex.get("nomes", []):
+        print(f"nome\t{nome}")
+    return 0
+
+
+def _cmd_exclusoes_adicionar(ctx: _Contexto, args: argparse.Namespace) -> int:
+    try:
+        jid = ctx.canonico(args.jid)
+    except ValueError:
+        return _erro("JID inválido")
+    ctx.armazem.adicionar_exclusao(jid)
+    ctx.auditar("exclusoes_adicionar", [jid])
+    print(f"exclusão adicionada: {jid}")
+    return 0
+
+
+def _cmd_esquecer_conversa(ctx: _Contexto, args: argparse.Namespace) -> int:
+    try:
+        jid = ctx.canonico(args.jid)
+    except ValueError:
+        return _erro("JID inválido")
+    resultado = ctx.armazem.esquecer_conversa(jid)
+    ctx.auditar("esquecer_conversa", [jid])
+    print(_json(resultado))
+    return 0
+
+
+def _cmd_esquecer_pessoa(ctx: _Contexto, args: argparse.Namespace) -> int:
+    ident = str(args.id).strip()
+    if not ident:
+        return _erro("identificador vazio")
+    resultado = ctx.armazem.esquecer_pessoa(ident)
+    ctx.auditar("esquecer_pessoa", [ident])
+    print(_json(resultado))
+    return 0
+
+
+def _cmd_audit_verify(ctx: _Contexto, args: argparse.Namespace) -> int:
+    v = ctx.auditoria.verify()
+    if v.ok:
+        print(f"ok: {v.registros} registro(s) verificados")
+        return 0
+    print(f"ADULTERADO: arquivo={v.arquivo} linha={v.linha} seq={v.seq} motivo={v.motivo}")
+    return 1
+
+
+def _carregar_politicas(cfg: Config) -> dict[str, Politica] | None:
+    try:
+        return carregar_politicas(cfg.dados / "politicas")
+    except PoliticaInvalida as e:
+        print(f"erro: política inválida: {e}", file=sys.stderr)
+        return None
+
+
+def _cmd_politica_testar(ctx: _Contexto, args: argparse.Namespace) -> int:
+    politicas = _carregar_politicas(ctx.cfg)
+    if politicas is None:
+        return RC_USO
+    politica = politicas.get(args.agente)
+    if politica is None:
+        return _erro(f"agente sem política: {args.agente}")
+    armazem = ctx.armazem
+    permitidos = set(
+        armazem.resolver_conversas(
+            list(politica.conversas),
+            list(politica.grupos_com_privados),
+            list(politica.grupos_com_privados_por_nome),
+        )
+    )
+    for aviso in armazem.ultimos_avisos:
+        print(f"aviso (negado): {aviso}", file=sys.stderr)
+    for c in armazem.conversas(permitidos) if permitidos else []:
+        tipo = "grupo" if c.get("grupo") else "privada"
+        print(f"{c['chat']}\t{c.get('nome') or '-'}\t{tipo}\t{c.get('total_msgs', 0)}")
+    return 0
+
+
+def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
+    cfg = ctx.cfg
+    (cfg.dados / "politicas").mkdir(parents=True, exist_ok=True)
+    politicas = _carregar_politicas(
+        cfg
+    )  # política inválida: o serviço não sobe (antes de abrir qualquer coisa)
+    if politicas is None:
+        return RC_USO
+    if not cfg.dono_numero:
+        # sem o número do dono, ele contaria como "membro" e poderia abrir o privado consigo mesmo
+        print("erro: DONO_NUMERO não definido; o broker não sobe sem ele", file=sys.stderr)
+        return RC_USO
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr
+    )
+    tokens, auditoria, armazem = ctx.tokens, ctx.auditoria, ctx.armazem
+    auditoria.registrar(
+        "broker",
+        "serve",
+        "permitido",
+        "partida",
+        args={"politicas": {n: p.hash for n, p in politicas.items()}},
+    )
+    logger.info("politicas carregadas: %s", ", ".join(sorted(politicas)) or "(nenhuma)")
+    mcp_app = criar_app_mcp(armazem, tokens, auditoria, politicas, canonico=ctx.canonico)
+    ingest_app = criar_app_ingest(armazem, tokens, auditoria)
+    return asyncio.run(servir(cfg, mcp_app, ingest_app))
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="plataforma_broker", description="Broker de acesso (WhatsApp, leitura).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def comando(grupo: Any, nome: str, funcao: Callable[[_Contexto, argparse.Namespace], int]) -> Any:
+        sp = grupo.add_parser(nome)
+        sp.set_defaults(funcao=funcao)
+        return sp
+
+    comando(sub, "serve", _cmd_serve)
+
+    token = sub.add_parser("token").add_subparsers(dest="sub", required=True)
+    emitir = comando(token, "emitir", _cmd_token_emitir)
+    emitir.add_argument("agente")
+    emitir.add_argument("--tipo", choices=TIPOS, default="agente")
+    revogar = comando(token, "revogar", _cmd_token_revogar)
+    revogar.add_argument("agente")
+
+    comando(sub, "conversas", _cmd_conversas)
+
+    exclusoes = sub.add_parser("exclusoes").add_subparsers(dest="sub", required=True)
+    comando(exclusoes, "listar", _cmd_exclusoes_listar)
+    comando(exclusoes, "adicionar", _cmd_exclusoes_adicionar).add_argument("jid")
+
+    esquecer = sub.add_parser("esquecer").add_subparsers(dest="sub", required=True)
+    comando(esquecer, "conversa", _cmd_esquecer_conversa).add_argument("jid")
+    comando(esquecer, "pessoa", _cmd_esquecer_pessoa).add_argument("id")
+
+    audit = sub.add_parser("audit").add_subparsers(dest="sub", required=True)
+    comando(audit, "verify", _cmd_audit_verify)
+
+    politica = sub.add_parser("politica").add_subparsers(dest="sub", required=True)
+    comando(politica, "testar", _cmd_politica_testar).add_argument("agente")
+    return p
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    abrir_armazem: Callable[[Config], ArmazemLike] | None = None,
+    canonico: Callable[[str], str] | None = None,
+) -> int:
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as e:  # argparse: 0 em --help, 2 em uso inválido
+        return e.code if isinstance(e.code, int) else RC_USO
+    try:
+        cfg = config_do_ambiente(os.environ if env is None else env)
+    except ValueError as e:
+        return _erro(str(e))
+    ctx = _Contexto(cfg, abrir_armazem or _abrir_armazem_real, canonico or canonico_padrao)
+    try:
+        return int(args.funcao(ctx, args))
+    finally:
+        ctx.fechar()
