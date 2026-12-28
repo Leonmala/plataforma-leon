@@ -14,11 +14,23 @@ from typing import Any
 
 import yaml
 
-FERRAMENTAS_VALIDAS = frozenset({"wa_conversas", "wa_search", "wa_thread", "mail_search", "mail_thread"})
+FERRAMENTAS_VALIDAS = frozenset(
+    {
+        "wa_conversas",
+        "wa_search",
+        "wa_thread",
+        "mail_search",
+        "mail_thread",
+        "wa_enviar",
+        "mail_enviar",
+        "minhas_pendentes",
+    }
+)
 FERRAMENTAS_MAIL = frozenset({"mail_search", "mail_thread"})
 _AGENTE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_CHAVES_TOPO = {"agente", "ferramentas", "whatsapp", "gmail"}
+_CHAVES_TOPO = {"agente", "ferramentas", "whatsapp", "escrita", "gmail"}
 _CHAVES_WA = {"conversas", "grupos_com_privados", "grupos_com_privados_por_nome"}
+_CHAVES_ESCRITA = {"whatsapp", "email"}
 _CHAVES_GMAIL = {"dominios"}
 MAX_DOMINIOS = 20
 # Domínio de e-mail: minúsculo, sem `@` nem curinga, sintaxe de hostname (rótulos de 1 a 63), com ponto.
@@ -40,6 +52,10 @@ class Politica:
     grupos_com_privados_por_nome: Sequence[str] = ()
     gmail_dominios: Sequence[str] = ()  # domínios exatos (sem subdomínio) cujos e-mails o agente pode ler
     hash: str = field(default="", compare=False)  # SHA-256 do arquivo (auditoria da partida)
+    # Escrita (envio com aprovação): destinos de WhatsApp = o que a política já deixa ler; e-mail só nos
+    # domínios exatos de `gmail.dominios`.
+    escrita_whatsapp: bool = False
+    escrita_email: bool = False
 
     def __post_init__(self) -> None:
         for campo in (
@@ -81,6 +97,12 @@ def _lista_de_textos(valor: Any, onde: str, *, jid: bool) -> tuple[str, ...]:
             raise PoliticaInvalida(f"{onde}: {item!r} não é um JID (curingas não são aceitos)")
         saida.append(item)
     return tuple(saida)
+
+
+def _booleano(valor: Any, onde: str) -> bool:
+    if not isinstance(valor, bool):
+        raise PoliticaInvalida(f"{onde}: deve ser true ou false")
+    return valor
 
 
 def _dominios(valor: Any, onde: str) -> tuple[str, ...]:
@@ -131,6 +153,14 @@ def carregar_politica(caminho: Path) -> Politica:
         if desconhecidas:
             raise PoliticaInvalida(f"ferramentas desconhecidas: {', '.join(desconhecidas)}")
         wa = _chaves_estritas(topo.get("whatsapp", {}), _CHAVES_WA, "whatsapp")
+        escrita = _chaves_estritas(topo.get("escrita", {}), _CHAVES_ESCRITA, "escrita")
+        escrita_wa = _booleano(escrita.get("whatsapp", False), "escrita.whatsapp")
+        escrita_email = _booleano(escrita.get("email", False), "escrita.email")
+        # ferramenta de escrita sem a chave correspondente = política inválida (não vira "negado em silêncio")
+        if "wa_enviar" in ferramentas and not escrita_wa:
+            raise PoliticaInvalida("wa_enviar exige escrita.whatsapp: true")
+        if "mail_enviar" in ferramentas and not escrita_email:
+            raise PoliticaInvalida("mail_enviar exige escrita.email: true")
         gmail_dominios: tuple[str, ...] = ()
         if "gmail" in topo:
             gmail = _chaves_estritas(topo["gmail"], _CHAVES_GMAIL, "gmail")
@@ -151,6 +181,8 @@ def carregar_politica(caminho: Path) -> Politica:
             ),
             gmail_dominios=gmail_dominios,
             hash=hashlib.sha256(bruto).hexdigest(),
+            escrita_whatsapp=escrita_wa,
+            escrita_email=escrita_email,
         )
     except PoliticaInvalida as e:
         raise PoliticaInvalida(f"{nome}: {e}") from None

@@ -16,6 +16,7 @@ async def chamar(
     headers: Mapping[str, str] | None = None,
     corpo: bytes | Iterable[bytes] = b"",
     content_length: bool = True,
+    query: str = "",
 ) -> Resposta:
     """Faz uma requisição HTTP direto no app ASGI. `corpo` pode ser um iterável de pedaços."""
     pedacos = [corpo] if isinstance(corpo, bytes) else list(corpo)
@@ -31,7 +32,7 @@ async def chamar(
         "scheme": "http",
         "path": caminho,
         "raw_path": caminho.encode(),
-        "query_string": b"",
+        "query_string": query.encode(),
         "headers": cab,
         "client": ("127.0.0.1", 50000),
         "server": ("broker", 8701),

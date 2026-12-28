@@ -25,12 +25,17 @@ import uvicorn
 from starlette.applications import Starlette
 
 from plataforma_broker.auditoria import Auditoria
+from plataforma_broker.escrita import FerramentasEscrita
+from plataforma_broker.executores import ClienteGmail as ClienteEnvioGmail
+from plataforma_broker.executores import Executor, ExecutorEmail, ExecutorWhatsApp
 from plataforma_broker.ferramentas_mail import FerramentasMail
 from plataforma_broker.gmail import ClienteGmail
 from plataforma_broker.google_auth import ContaGoogle, ErroGoogle, GoogleIndisponivel
 from plataforma_broker.google_http import Transporte, TransporteUrllib
 from plataforma_broker.ingest_api import criar_app_ingest
+from plataforma_broker.interno_api import TOKEN_TAMANHO_MINIMO, criar_app_interno
 from plataforma_broker.mcp_server import canonico_padrao, criar_app_mcp
+from plataforma_broker.pendentes import Pendentes
 from plataforma_broker.politica import Politica, PoliticaInvalida, carregar_politicas
 from plataforma_broker.protocolos import ArmazemLike
 from plataforma_broker.tokens import TIPOS, Tokens
@@ -39,6 +44,7 @@ logger = logging.getLogger("plataforma_broker")
 
 RC_USO = 2
 ESPERA_ENCERRAMENTO = 20.0
+FERRAMENTAS_DE_ESCRITA = frozenset({"wa_enviar", "mail_enviar", "minhas_pendentes"})
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,12 @@ class Config:
     ingest_host: str
     ingest_port: int
     dono_numero: str | None
+    # /interno (verificador -> broker): porta própria, só na rede de aprovação; o token vem de arquivo
+    interno_host: str = "127.0.0.1"
+    interno_port: int = 8702
+    interno_token_file: Path | None = None
+    mensageiro_url: str = "http://mensageiro:8801"
+    mensageiro_token_file: Path | None = None
 
 
 def _porta(env: Mapping[str, str], nome: str, padrao: int) -> int:
@@ -64,6 +76,11 @@ def _porta(env: Mapping[str, str], nome: str, padrao: int) -> int:
     return valor
 
 
+def _arquivo(env: Mapping[str, str], nome: str) -> Path | None:
+    bruto = env.get(nome, "").strip()
+    return Path(bruto) if bruto else None
+
+
 def config_do_ambiente(env: Mapping[str, str]) -> Config:
     return Config(
         dados=Path(env.get("DADOS_DIR", "").strip() or "/dados"),
@@ -72,6 +89,11 @@ def config_do_ambiente(env: Mapping[str, str]) -> Config:
         ingest_host=env.get("INGEST_HOST", "").strip() or "127.0.0.1",
         ingest_port=_porta(env, "INGEST_PORT", 8701),
         dono_numero=env.get("DONO_NUMERO", "").strip() or None,
+        interno_host=env.get("INTERNO_HOST", "").strip() or "127.0.0.1",
+        interno_port=_porta(env, "INTERNO_PORT", 8702),
+        interno_token_file=_arquivo(env, "INTERNO_TOKEN_FILE"),
+        mensageiro_url=env.get("MENSAGEIRO_URL", "").strip() or "http://mensageiro:8801",
+        mensageiro_token_file=_arquivo(env, "MENSAGEIRO_TOKEN_FILE"),
     )
 
 
@@ -104,10 +126,11 @@ async def servir(
     mcp_app: Starlette,
     ingest_app: Starlette,
     *,
+    interno_app: Starlette | None = None,
     parar: asyncio.Event | None = None,
     instalar_sinais: bool = True,
 ) -> int:
-    """Sobe MCP (MCP_HOST:MCP_PORT) e ingest (INGEST_HOST:INGEST_PORT). 0 = encerrou a pedido; 1 = falha."""
+    """Sobe MCP, ingest e (se houver) /interno nos seus hosts/portas. 0 = encerrou a pedido; 1 = falha."""
     parar = parar if parar is not None else asyncio.Event()
 
     def servidor(app: Starlette, host: str, porta: int) -> _Servidor:
@@ -116,22 +139,23 @@ async def servir(
         )
         return _Servidor(config)
 
-    mcp = servidor(mcp_app, cfg.mcp_host, cfg.mcp_port)
-    ingest = servidor(ingest_app, cfg.ingest_host, cfg.ingest_port)
+    servidores = [
+        ("mcp", servidor(mcp_app, cfg.mcp_host, cfg.mcp_port)),
+        ("ingest", servidor(ingest_app, cfg.ingest_host, cfg.ingest_port)),
+    ]
+    if interno_app is not None:
+        servidores.append(("interno", servidor(interno_app, cfg.interno_host, cfg.interno_port)))
     loop = asyncio.get_running_loop()
     sinais = (signal.SIGINT, signal.SIGTERM) if instalar_sinais else ()
     for s in sinais:
         loop.add_signal_handler(s, parar.set)
-    tarefas = [
-        asyncio.create_task(_rodar(mcp, "mcp")),
-        asyncio.create_task(_rodar(ingest, "ingest")),
-    ]
+    tarefas = [asyncio.create_task(_rodar(srv, nome)) for nome, srv in servidores]
     espera = asyncio.create_task(parar.wait())
     try:
         await asyncio.wait([*tarefas, espera], return_when=asyncio.FIRST_COMPLETED)
         pedido = parar.is_set()
-        mcp.should_exit = True
-        ingest.should_exit = True
+        for _, srv in servidores:
+            srv.should_exit = True
         try:
             codigos = await asyncio.wait_for(asyncio.gather(*tarefas), ESPERA_ENCERRAMENTO)
         except TimeoutError:
@@ -166,6 +190,7 @@ class _Contexto:
         self._armazem: ArmazemLike | None = None
         self._tokens: Tokens | None = None
         self._auditoria: Auditoria | None = None
+        self._pendentes: Pendentes | None = None
 
     @property
     def tokens(self) -> Tokens:
@@ -178,6 +203,12 @@ class _Contexto:
         if self._auditoria is None:
             self._auditoria = Auditoria(self.cfg.dados)
         return self._auditoria
+
+    @property
+    def pendentes(self) -> Pendentes:
+        if self._pendentes is None:
+            self._pendentes = Pendentes(self.cfg.dados / "pendentes.db")
+        return self._pendentes
 
     @property
     def armazem(self) -> ArmazemLike:
@@ -361,6 +392,33 @@ def _cmd_politica_testar(ctx: _Contexto, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_trava(ctx: _Contexto, args: argparse.Namespace) -> int:
+    """Trava de emergência da escrita: `on` recusa toda escrita nova e toda aprovação pendente."""
+    if args.estado == "status":
+        print(f"trava: {'on' if ctx.pendentes.trava_ativa() else 'off'}")
+        return 0
+    ctx.pendentes.definir_trava(args.estado == "on")
+    ctx.auditar(f"trava_{args.estado}")
+    print(f"trava: {args.estado}")
+    return 0
+
+
+def _ler_token_de_arquivo(caminho: Path, nome: str) -> str:
+    try:
+        token = caminho.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        raise ValueError(f"{nome}: arquivo ilegível") from None
+    if len(token) < TOKEN_TAMANHO_MINIMO:
+        raise ValueError(f"{nome}: token curto demais (mínimo {TOKEN_TAMANHO_MINIMO} caracteres)")
+    return token
+
+
+def _cliente_gmail(cfg: Config) -> ClienteEnvioGmail | None:
+    """Cliente real do Gmail: a integração liga aqui o módulo Gmail. Sem ele, e-mail aprovado falha com
+    `executor_indisponivel` (nada é enviado)."""
+    return None
+
+
 def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
     cfg = ctx.cfg
     (cfg.dados / "politicas").mkdir(parents=True, exist_ok=True)
@@ -376,6 +434,26 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr
     )
+    try:  # segredos do envio vêm de arquivo (nunca de variável de ambiente nem de argumento)
+        token_interno = (
+            _ler_token_de_arquivo(cfg.interno_token_file, "INTERNO_TOKEN_FILE")
+            if cfg.interno_token_file
+            else None
+        )
+        token_mensageiro = (
+            _ler_token_de_arquivo(cfg.mensageiro_token_file, "MENSAGEIRO_TOKEN_FILE")
+            if cfg.mensageiro_token_file
+            else None
+        )
+        executores: dict[str, Executor] = {}
+        if token_mensageiro:
+            executores["wa_enviar"] = ExecutorWhatsApp(cfg.mensageiro_url, token_mensageiro)
+    except ValueError as e:
+        print(f"erro: {e}", file=sys.stderr)
+        return RC_USO
+    cliente_gmail = _cliente_gmail(cfg)
+    if cliente_gmail is not None:
+        executores["mail_enviar"] = ExecutorEmail(cliente_gmail)
     tokens, auditoria, armazem = ctx.tokens, ctx.auditoria, ctx.armazem
     auditoria.registrar(
         "broker",
@@ -386,9 +464,25 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
     )
     logger.info("politicas carregadas: %s", ", ".join(sorted(politicas)) or "(nenhuma)")
     mail = _criar_mail(ctx, auditoria, politicas)
-    mcp_app = criar_app_mcp(armazem, tokens, auditoria, politicas, canonico=ctx.canonico, mail=mail)
+    interrompidas = ctx.pendentes.recuperar_interrompidas()  # nunca reexecuta: só marca como falhou
+    if interrompidas:
+        auditoria.registrar("broker", "serve", "negado", "pendentes_interrompidas", args={"n": interrompidas})
+        logger.warning("%d pendente(s) interrompida(s) na partida marcadas como falhou", interrompidas)
+    escrita: FerramentasEscrita | None = None
+    if any(set(p.ferramentas) & FERRAMENTAS_DE_ESCRITA for p in politicas.values()):
+        escrita = FerramentasEscrita(ctx.pendentes, auditoria, politicas, armazem, canonico=ctx.canonico)
+    mcp_app = criar_app_mcp(
+        armazem, tokens, auditoria, politicas, canonico=ctx.canonico, mail=mail, escrita=escrita
+    )
     ingest_app = criar_app_ingest(armazem, tokens, auditoria)
-    return asyncio.run(servir(cfg, mcp_app, ingest_app))
+    interno_app: Starlette | None = None
+    if token_interno:
+        interno_app = criar_app_interno(
+            ctx.pendentes, auditoria, politicas, armazem, executores, token_interno
+        )
+    elif escrita is not None:
+        logger.warning("INTERNO_TOKEN_FILE ausente: /interno desligado, pendentes não serão aprovadas")
+    return asyncio.run(servir(cfg, mcp_app, ingest_app, interno_app=interno_app))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -413,6 +507,8 @@ def _parser() -> argparse.ArgumentParser:
 
     comando(sub, "conversas", _cmd_conversas)
 
+    trava = comando(sub, "trava", _cmd_trava)
+    trava.add_argument("estado", choices=("on", "off", "status"))
     exclusoes = sub.add_parser("exclusoes").add_subparsers(dest="sub", required=True)
     comando(exclusoes, "listar", _cmd_exclusoes_listar)
     comando(exclusoes, "adicionar", _cmd_exclusoes_adicionar).add_argument("jid")
