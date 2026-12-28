@@ -1,5 +1,5 @@
 // Arquivador do WhatsApp: só escuta. Ponto de entrada de produção (node dist/arquivador/main.js).
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import type { Agent } from "node:http";
 import { join } from "node:path";
 
@@ -23,6 +23,7 @@ import { type Logger, mascarar } from "./log.js";
 import type { GrupoWA } from "./normalizar.js";
 import { Processador } from "./processador.js";
 import { buscarVersaoWa, type WAVersion } from "./versao.js";
+import { decidirAposFechamento, sessaoIncompleta } from "./pareamento.js";
 
 function nomeErro(e: unknown): string {
   return typeof e === "object" && e !== null && typeof (e as { name?: unknown }).name === "string"
@@ -128,8 +129,26 @@ async function main(): Promise<void> {
   // ---- conexão com reconexão automática
   let tentativas = 0;
   let encerrando = false;
+  let codigosPedidos = 0;
+
+  function limparSessao(motivo: string): void {
+    rmSync(cfg.sessaoDir, { recursive: true, force: true });
+    mkdirSync(cfg.sessaoDir, { recursive: true, mode: 0o700 });
+    log.warn({ motivo }, "sessão não registrada descartada; o pareamento recomeça");
+  }
+
+  function credsRegistrado(): { existe: boolean; registrado: boolean } {
+    try {
+      const c = JSON.parse(readFileSync(join(cfg.sessaoDir, "creds.json"), "utf8")) as { registered?: unknown };
+      return { existe: true, registrado: c.registered === true };
+    } catch {
+      return { existe: false, registrado: false };
+    }
+  }
 
   async function iniciarSocket(): Promise<void> {
+    const antes = credsRegistrado();
+    if (sessaoIncompleta(antes.existe, antes.registrado)) limparSessao("pareamento incompleto anterior");
     const { state, saveCreds } = await useMultiFileAuthState(cfg.sessaoDir);
     const version = await versaoRecente(cfg, log, agent);
     const { socket: sock, contagem } = criarSocket(state, version);
@@ -146,6 +165,7 @@ async function main(): Promise<void> {
       if (qr && !state.creds.registered && !codigoPedido) {
         codigoPedido = true;
         if (cfg.parearNumero) {
+          codigosPedidos += 1;
           sock
             .requestPairingCode(cfg.parearNumero)
             .then((codigo) => {
@@ -167,15 +187,20 @@ async function main(): Promise<void> {
         const codigo = codigoDeDesconexao(lastDisconnect);
         const tipo = classificarDesconexao(codigo);
         log.warn({ codigo, bloqueios: contagem().total }, "conexão fechada");
-        if (tipo === "deslogado") {
-          console.error(
-            "SESSAO DESLOGADA (loggedOut): o aparelho foi desvinculado no WhatsApp. " +
-              "Apague a sessão, defina PAREAR_NUMERO e pareie de novo. Encerrando.",
-          );
-          void encerrar(2);
-          return;
-        }
         if (encerrando) return;
+        const acao = decidirAposFechamento(tipo, state.creds.registered === true, codigosPedidos);
+        if (acao === "parar_aguardando") {
+          atual = null;
+          console.error(
+            state.creds.registered
+              ? "SESSAO DESLOGADA: o aparelho foi desvinculado no WhatsApp. Parado, sem tentar de novo; " +
+                  "rode o deploy para parear outra vez."
+              : `PAREAMENTO NAO CONCLUIDO apos ${String(codigosPedidos)} codigo(s). Parado, sem tentar de novo; ` +
+                  "rode o deploy para pedir um codigo novo.",
+          );
+          return; // não sai do processo: sair faria o Docker reiniciar e bater no WhatsApp em loop
+        }
+        if (acao === "limpar_e_parear") limparSessao(`401 durante o pareamento (código ${String(codigosPedidos)})`);
         atual = null;
         const espera = tipo === "reiniciar" ? 500 : atrasoReconexaoMs(++tentativas);
         log.info({ esperaMs: espera }, "reconectando");
