@@ -27,6 +27,8 @@ VOL_BROKER="${PROJETO}_broker-dados"
 VOL_ARQUIVADOR="${PROJETO}_arquivador-sessao"
 REDE_MCP="${PROJETO}_net-mcp"
 SUBREDE_MCP="10.231.10.0/24"
+REDE_INGEST="${PROJETO}_net-ingest"
+SUBREDE_INGEST="10.231.11.0/24"
 PORTA_MCP="8700"
 HERMES="${HERMES_CONTAINER:-hermes-agent}"  # nome real do container do Hermes (ex.: o do compose do WebUI)
 AGENTE="mkt-powerdente"
@@ -138,12 +140,19 @@ copiar_politica() {
 
 subir_broker() {
   passo 5 "Subindo o broker (build) e esperando ficar saudável"
-  # Rede net-mcp antiga (sem sub-rede fixa): o compose precisa recriá-la e não consegue com o hermes-agent conectado.
-  local sub
-  sub="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$REDE_MCP" 2>/dev/null || true)"
-  if [ -n "$sub" ] && [[ "$sub" != *"$SUBREDE_MCP"* ]]; then
-    info "rede net-mcp sem sub-rede fixa: desconectando o $HERMES para o compose recriá-la"
+  # Redes antigas da fase 0 (sem sub-rede fixa): o compose não as recria enquanto outros containers do projeto as
+  # usam, e o broker não sobe com IP fixo nelas. Derruba o projeto (SEM -v: os volumes ficam) e o `up` recria tudo.
+  local sub rede esperada antigas=""
+  for par in "$REDE_MCP=$SUBREDE_MCP" "$REDE_INGEST=$SUBREDE_INGEST"; do
+    rede="${par%%=*}"
+    esperada="${par#*=}"
+    sub="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$rede" 2>/dev/null || true)"
+    if [ -n "$sub" ] && [[ "$sub" != *"$esperada"* ]]; then antigas+=" $rede"; fi
+  done
+  if [ -n "$antigas" ]; then
+    info "redes antigas sem sub-rede fixa:$antigas -> recriando (containers do projeto reiniciam; volumes ficam)"
     docker network disconnect -f "$REDE_MCP" "$HERMES" >/dev/null 2>&1 || true
+    dc down --remove-orphans || erro "não consegui derrubar o projeto para recriar as redes."
   fi
   # force-recreate: a política é lida só na partida do broker.
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then

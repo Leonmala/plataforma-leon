@@ -45,6 +45,7 @@ if [ "$1" = compose ]; then
     up)
       case " $* " in *" broker "*) exit "${FAKE_UP_BROKER_RC:-0}" ;; esac
       exit "${FAKE_UP_RC:-0}" ;;
+    down) exit 0 ;;
     exec)
       case "$*" in
         *"token emitir"*)
@@ -81,7 +82,12 @@ fi
 case "$1 ${2:-}" in
   "volume inspect") exit "${FAKE_VOLUME_RC:-0}" ;;
   "volume create") exit 0 ;;
-  "network inspect") echo "${FAKE_REDE_SUBNET:-10.231.10.0/24 }"; exit 0 ;;
+  "network inspect")
+    case "${*: -1}" in
+      *net-ingest) echo "${FAKE_REDE_SUBNET_INGEST:-10.231.11.0/24 }" ;;
+      *) echo "${FAKE_REDE_SUBNET:-10.231.10.0/24 }" ;;
+    esac
+    exit 0 ;;
   "network disconnect") exit 0 ;;
   "network connect")
     if [ -n "${FAKE_CONNECT_ERRO:-}" ]; then echo "$FAKE_CONNECT_ERRO" >&2; exit 1; fi
@@ -495,12 +501,24 @@ def test_rede_net_mcp_antiga_desconecta_o_hermes_antes_do_up(amb: Ambiente) -> N
     r = amb.rodar(FAKE_REDE_SUBNET="172.20.0.0/16 ")
     assert r.returncode == 0, saida(r)
     d = amb.indice("network disconnect -f plataforma_net-mcp hermes-agent")
-    assert d < amb.indice("up -d --build --force-recreate --wait")
+    baixa = amb.indice(" down --remove-orphans", d)
+    assert baixa < amb.indice("up -d --build --force-recreate --wait")
+
+
+def test_rede_net_ingest_antiga_derruba_o_projeto_sem_apagar_volumes(amb: Ambiente) -> None:
+    """Caso real do host (pedido 002): net-ingest da fase 0 sem sub-rede fixa, ainda usada pelo arquivador."""
+    r = amb.rodar(FAKE_REDE_SUBNET_INGEST="172.27.0.0/16 ")
+    assert r.returncode == 0, saida(r)
+    baixa = amb.indice(" down --remove-orphans")
+    assert baixa < amb.indice("up -d --build --force-recreate --wait")
+    descidas = [ln for ln in amb.linhas() if " down" in ln]
+    assert descidas and not any(" -v" in ln or "--volumes" in ln for ln in descidas)
 
 
 def test_rede_net_mcp_nova_nao_desconecta(amb: Ambiente) -> None:
     assert amb.rodar().returncode == 0
     assert not any("network disconnect" in ln for ln in amb.linhas())
+    assert not any(" down" in ln for ln in amb.linhas())
 
 
 # --- broker e arquivador
