@@ -172,7 +172,7 @@ emitir_token_ingest() {
 
 emitir_token_agente() {
   passo 7 "Emitindo o token do $AGENTE direto para o perfil no $HERMES"
-  local tentativa rc
+  local rc
   # Um token que começa com '-' seria lido como opção pelo `hermes config set`: descarta (revoga) e emite outro.
   for _ in 1 2 3; do
     dc exec -T broker python -m plataforma_broker token revogar "$AGENTE" </dev/null >/dev/null 2>&1 || true
