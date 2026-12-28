@@ -1,13 +1,9 @@
 // Arquivador do WhatsApp: só escuta. Ponto de entrada de produção (node dist/arquivador/main.js).
 import { mkdirSync } from "node:fs";
+import type { Agent } from "node:http";
 import { join } from "node:path";
 
-import {
-  Browsers,
-  fetchLatestWaWebVersion,
-  makeWASocket,
-  useMultiFileAuthState,
-} from "@whiskeysockets/baileys";
+import { Browsers, makeWASocket, useMultiFileAuthState } from "@whiskeysockets/baileys";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { pino } from "pino";
 
@@ -26,8 +22,7 @@ import { ClienteIngest } from "./ingest.js";
 import { type Logger, mascarar } from "./log.js";
 import type { GrupoWA } from "./normalizar.js";
 import { Processador } from "./processador.js";
-
-type WAVersion = [number, number, number];
+import { buscarVersaoWa, type WAVersion } from "./versao.js";
 
 function nomeErro(e: unknown): string {
   return typeof e === "object" && e !== null && typeof (e as { name?: unknown }).name === "string"
@@ -35,16 +30,20 @@ function nomeErro(e: unknown): string {
     : "Erro";
 }
 
-async function versaoRecente(cfg: Config, log: Logger): Promise<WAVersion | undefined> {
+async function versaoRecente(cfg: Config, log: Logger, agent: Agent | undefined): Promise<WAVersion | undefined> {
   if (cfg.waVersion) return cfg.waVersion;
   try {
-    const r = await Promise.race([
-      fetchLatestWaWebVersion(),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("tempo esgotado")), 5000)),
-    ]);
-    if (r.isLatest) return r.version;
+    const v = await buscarVersaoWa(agent);
+    if (v) {
+      log.info({ versao: v.join(".") }, "versão do WhatsApp Web obtida pelo proxy");
+      return v;
+    }
+    log.warn({}, "sw.js sem client_revision; usando a versão embutida do Baileys (pode dar 405)");
   } catch (e) {
-    log.warn({ erro: nomeErro(e) }, "não foi possível consultar a versão recente do WhatsApp Web; usando a do Baileys");
+    log.warn(
+      { erro: nomeErro(e), motivo: e instanceof Error ? e.message.slice(0, 80) : "" },
+      "não foi possível consultar a versão do WhatsApp Web pelo proxy; usando a do Baileys (pode dar 405)",
+    );
   }
   return undefined;
 }
@@ -132,7 +131,7 @@ async function main(): Promise<void> {
 
   async function iniciarSocket(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(cfg.sessaoDir);
-    const version = await versaoRecente(cfg, log);
+    const version = await versaoRecente(cfg, log, agent);
     const { socket: sock, contagem } = criarSocket(state, version);
     atual = sock;
     const grupos = new SincronizadorGrupos({ sock, proc, log });
