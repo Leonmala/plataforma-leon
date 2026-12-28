@@ -1,6 +1,5 @@
 // Arquivador do WhatsApp: só escuta. Ponto de entrada de produção (node dist/arquivador/main.js).
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import type { Agent } from "node:http";
 import { join } from "node:path";
 
 import { Browsers, makeWASocket, useMultiFileAuthState } from "@whiskeysockets/baileys";
@@ -19,35 +18,11 @@ import { ConfigInvalida, lerConfig, type Config } from "./config.js";
 import { FiltroExclusao, carregarExclusoes, salvarExclusoes } from "./exclusao.js";
 import { SincronizadorGrupos } from "./grupos.js";
 import { ClienteIngest } from "./ingest.js";
-import { type Logger, mascarar } from "./log.js";
+import { mascarar, nomeErro } from "./log.js";
 import type { GrupoWA } from "./normalizar.js";
 import { Processador } from "./processador.js";
-import { buscarVersaoWa, type WAVersion } from "./versao.js";
+import { versaoRecente, type WAVersion } from "./versao.js";
 import { decidirAposFechamento, sessaoIncompleta } from "./pareamento.js";
-
-function nomeErro(e: unknown): string {
-  return typeof e === "object" && e !== null && typeof (e as { name?: unknown }).name === "string"
-    ? (e as { name: string }).name
-    : "Erro";
-}
-
-async function versaoRecente(cfg: Config, log: Logger, agent: Agent | undefined): Promise<WAVersion | undefined> {
-  if (cfg.waVersion) return cfg.waVersion;
-  try {
-    const v = await buscarVersaoWa(agent);
-    if (v) {
-      log.info({ versao: v.join(".") }, "versão do WhatsApp Web obtida pelo proxy");
-      return v;
-    }
-    log.warn({}, "sw.js sem client_revision; usando a versão embutida do Baileys (pode dar 405)");
-  } catch (e) {
-    log.warn(
-      { erro: nomeErro(e), motivo: e instanceof Error ? e.message.slice(0, 80) : "" },
-      "não foi possível consultar a versão do WhatsApp Web pelo proxy; usando a do Baileys (pode dar 405)",
-    );
-  }
-  return undefined;
-}
 
 async function main(): Promise<void> {
   let cfg: Config;
@@ -150,7 +125,7 @@ async function main(): Promise<void> {
     const antes = credsRegistrado();
     if (sessaoIncompleta(antes.existe, antes.registrado)) limparSessao("pareamento incompleto anterior");
     const { state, saveCreds } = await useMultiFileAuthState(cfg.sessaoDir);
-    const version = await versaoRecente(cfg, log, agent);
+    const version = await versaoRecente(cfg.waVersion, log, agent);
     const { socket: sock, contagem } = criarSocket(state, version);
     atual = sock;
     const grupos = new SincronizadorGrupos({ sock, proc, log });

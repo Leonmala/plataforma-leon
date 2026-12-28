@@ -270,6 +270,20 @@ export function extrairTexto(message: object | null | undefined): string | null 
   return extrairConteudo(message)?.texto ?? null;
 }
 
+/** A mensagem é encaminhada? (contextInfo.isForwarded ou forwardingScore > 0 no conteúdo principal). */
+export function ehEncaminhada(message: object | null | undefined): boolean {
+  if (!message) return false;
+  const c = desembrulhar(message);
+  for (const k of Object.keys(c)) {
+    const corpo = obj(c[k]);
+    const info = corpo ? obj(corpo["contextInfo"]) : null;
+    if (!info) continue;
+    const pontos = paraNumero(info["forwardingScore"]);
+    if (info["isForwarded"] === true || (pontos !== null && pontos > 0)) return true;
+  }
+  return false;
+}
+
 // ----------------------------------------------------------------------------------- remetente
 
 function remetenteDe(msg: MensagemWA, chat: string, ctx: ContextoNormalizacao): Remetente {
