@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import http.client
+import io
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -12,6 +14,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -23,6 +26,7 @@ from plataforma_broker.mcp_server import criar_app_mcp
 from plataforma_broker.tokens import Tokens
 from tests.fakes import GRUPO, FakeArmazem, armazem_exemplo, canonico
 from tests.fakes import politicas_exemplo as politicas
+from tests.fakes_google import CLIENTE_JSON, CODIGO, ESCOPO_ENVIO, ESCOPO_LEITURA, SEGREDOS, FakeGoogle
 
 POLITICA_A = """\
 agente: a
@@ -42,10 +46,17 @@ class Ctx:
     def __init__(self, dados: Path) -> None:
         self.dados = dados
         self.armazem = armazem_exemplo()
+        self.google = FakeGoogle()
         self.env = {"DADOS_DIR": str(dados), "DONO_NUMERO": "5511900000000"}
 
     def rodar(self, *argv: str) -> int:
-        return cli.main(list(argv), env=self.env, abrir_armazem=lambda cfg: self.armazem, canonico=canonico)
+        return cli.main(
+            list(argv),
+            env=self.env,
+            abrir_armazem=lambda cfg: self.armazem,
+            canonico=canonico,
+            transporte=self.google,
+        )
 
 
 @pytest.fixture
@@ -265,3 +276,122 @@ def test_serve_porta_ocupada_sai_com_erro(tmp_path: Path) -> None:
             )
         )
     assert rc != 0
+
+
+# --- google (OAuth somente leitura) -----------------------------------------------------------------------
+def _cliente(ctx: Ctx) -> Path:
+    pasta = ctx.dados / "google"
+    pasta.mkdir(mode=0o700, exist_ok=True)
+    (pasta / "cliente.json").write_text(json.dumps(CLIENTE_JSON))
+    return pasta
+
+
+def _url(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> str:
+    assert ctx.rodar("google", "url") == 0
+    return capsys.readouterr().out.strip().splitlines()[-1]
+
+
+def test_google_url_imprime_so_a_url_com_os_dois_escopos(
+    ctx: Ctx, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _cliente(ctx)
+    assert ctx.rodar("google", "url") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("https://accounts.google.com/o/oauth2/v2/auth?") and out.count("\n") == 1
+    escopos = parse_qs(urlsplit(out.strip()).query)["scope"][0].split()
+    assert escopos == [ESCOPO_LEITURA, ESCOPO_ENVIO] and "gmail.modify" not in out
+    assert (ctx.dados / "google" / "pendente.json").exists()
+
+
+def test_google_url_sem_cliente_json_explica(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    assert ctx.rodar("google", "url") != 0
+    assert "cliente.json" in capsys.readouterr().err
+
+
+def test_google_fluxo_completo_nunca_imprime_segredo_g5(
+    ctx: Ctx, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    pasta = _cliente(ctx)
+    url = _url(ctx, capsys)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    verifier = json.loads((pasta / "pendente.json").read_text())["verifier"]
+    assert (
+        ctx.rodar("google", "codigo", f"http://localhost/?state={state}&code={CODIGO.replace('/', '%2F')}")
+        == 0
+    )
+    cap = capsys.readouterr()
+    assert (
+        cap.out.strip()
+        == "OK: Gmail autorizado (leitura e envio; hoje só leitura é usada) para dona@exemplo.com"
+    )
+    assert ctx.rodar("google", "status") == 0
+    cap2 = capsys.readouterr()
+    assert "autorizado: sim" in cap2.out and "dona@exemplo.com" in cap2.out
+    assert f"escopos: {ESCOPO_LEITURA} {ESCOPO_ENVIO}" in cap2.out
+    tudo = url + cap.out + cap.err + cap2.out + cap2.err + caplog.text
+    for arq in (ctx.dados / "audit").glob("*.jsonl"):
+        tudo += arq.read_text()
+    for segredo in (*SEGREDOS, verifier):
+        assert segredo not in tudo
+    assert (pasta / "token.json").exists() and not (pasta / "pendente.json").exists()
+
+
+def test_google_codigo_com_state_errado_recusa_g6(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    pasta = _cliente(ctx)
+    _url(ctx, capsys)
+    rc = ctx.rodar("google", "codigo", f"http://localhost/?state=FORJADO&code={CODIGO.replace('/', '%2F')}")
+    assert rc != 0
+    cap = capsys.readouterr()
+    assert "state" in cap.err and cap.out == ""
+    assert not (pasta / "token.json").exists()
+    assert ctx.google.chamadas == []
+
+
+def test_google_codigo_le_stdin_quando_o_argumento_e_hifen(
+    ctx: Ctx, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cliente(ctx)
+    url = _url(ctx, capsys)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"http://localhost/?state={state}&code={CODIGO}\n"))
+    assert ctx.rodar("google", "codigo", "-") == 0
+    assert "OK: Gmail autorizado" in capsys.readouterr().out
+
+
+def test_google_codigo_sem_url_previa_recusa(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    _cliente(ctx)
+    assert ctx.rodar("google", "codigo", CODIGO) != 0
+    assert "url" in capsys.readouterr().err
+
+
+def test_google_codigo_com_rede_fora_da_rc_1(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    _cliente(ctx)
+    _url(ctx, capsys)
+    ctx.google.erro_rede = True
+    assert ctx.rodar("google", "codigo", CODIGO) == 1
+    assert "indisponível" in capsys.readouterr().err
+
+
+def test_google_status_sem_autorizacao(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    assert ctx.rodar("google", "status") == 0
+    assert "autorizado: não" in capsys.readouterr().out
+
+
+def test_google_comandos_sao_auditados_sem_segredo(ctx: Ctx, capsys: pytest.CaptureFixture[str]) -> None:
+    _cliente(ctx)
+    url = _url(ctx, capsys)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    ctx.rodar("google", "codigo", f"http://localhost/?state={state}&code={CODIGO}")
+    ctx.rodar("google", "status")
+    regs = [json.loads(x) for f in (ctx.dados / "audit").glob("*.jsonl") for x in f.read_text().splitlines()]
+    assert [r["ferramenta"] for r in regs] == ["cli.google_url", "cli.google_codigo", "cli.google_status"]
+    assert ctx.rodar("audit", "verify") == 0
+
+
+def test_serve_monta_as_ferramentas_de_email(ctx: Ctx) -> None:
+    from plataforma_broker.auditoria import Auditoria
+    from plataforma_broker.ferramentas_mail import FerramentasMail
+
+    c = cli._Contexto(config_do_ambiente(ctx.env), lambda cfg: ctx.armazem, canonico, transporte=ctx.google)
+    assert isinstance(cli._criar_mail(c, Auditoria(ctx.dados), politicas()), FerramentasMail)

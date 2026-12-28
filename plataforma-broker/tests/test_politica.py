@@ -94,3 +94,82 @@ def test_diretorio_vazio_ok_e_inexistente_falha(tmp_path: Path) -> None:
     assert carregar_politicas(tmp_path) == {}
     with pytest.raises(PoliticaInvalida):
         carregar_politicas(tmp_path / "nao-existe")
+
+
+# --- Gmail (somente leitura) -----------------------------------------------------------------------------
+GMAIL_OK = """\
+agente: mkt-powerdente
+ferramentas: [wa_conversas, wa_search, wa_thread, mail_search, mail_thread]
+gmail:
+  dominios: ["powerdent.com.br", "auaha.com.br"]
+"""
+
+
+def test_gmail_com_dominios_carrega(tmp_path: Path) -> None:
+    p = carregar_politica(_gravar(tmp_path, "mkt-powerdente.yaml", GMAIL_OK))
+    assert p.gmail_dominios == ("powerdent.com.br", "auaha.com.br")
+    assert {"mail_search", "mail_thread"} <= set(p.ferramentas)
+
+
+def test_gmail_ausente_significa_nenhum_email(tmp_path: Path) -> None:
+    p = carregar_politica(_gravar(tmp_path, "x.yaml", "agente: x\nferramentas: [wa_search]\n"))
+    assert p.gmail_dominios == ()
+
+
+def test_gmail_declarado_sem_ferramenta_mail_e_aceito_mas_nao_da_acesso(tmp_path: Path) -> None:
+    texto = "agente: x\nferramentas: [wa_search]\ngmail:\n  dominios: [powerdent.com.br]\n"
+    p = carregar_politica(_gravar(tmp_path, "x.yaml", texto))
+    assert "mail_search" not in p.ferramentas and p.gmail_dominios == ("powerdent.com.br",)
+
+
+def _gmail(dominios: str, ferramentas: str = "[mail_search]") -> str:
+    return f"agente: x\nferramentas: {ferramentas}\ngmail:\n  dominios: {dominios}\n"
+
+
+GMAIL_INVALIDAS = {
+    "mail_sem_gmail": "agente: x\nferramentas: [mail_search]\n",
+    "mail_thread_sem_gmail": "agente: x\nferramentas: [mail_thread, wa_search]\n",
+    "gmail_vazio": "agente: x\nferramentas: [mail_search]\ngmail: {}\n",
+    "gmail_nao_mapa": "agente: x\nferramentas: [mail_search]\ngmail: [powerdent.com.br]\n",
+    "gmail_chave_desconhecida": (
+        "agente: x\nferramentas: [mail_search]\ngmail:\n  dominios: [a.com]\n  tudo: true\n"
+    ),
+    "dominios_lista_vazia": _gmail("[]"),
+    "dominios_nao_lista": _gmail("powerdent.com.br"),
+    "dominio_nao_texto": _gmail("[1]"),
+    "dominio_com_arroba": _gmail('["@powerdent.com.br"]'),
+    "dominio_email": _gmail('["a@powerdent.com.br"]'),
+    "dominio_curinga": _gmail('["*.powerdent.com.br"]'),
+    "dominio_curinga_total": _gmail('["*"]'),
+    "dominio_maiusculo": _gmail('["Powerdent.com.br"]'),
+    "dominio_sem_ponto": _gmail("[localhost]"),
+    "dominio_com_espaco": _gmail('["power dent.com.br"]'),
+    "dominio_ponto_final": _gmail('["powerdent.com.br."]'),
+    "dominio_ponto_inicial": _gmail('[".powerdent.com.br"]'),
+    "dominio_ponto_duplo": _gmail('["powerdent..com.br"]'),
+    "dominio_hifen_na_ponta": _gmail('["-powerdent.com.br"]'),
+    "dominio_com_barra": _gmail('["powerdent.com.br/x"]'),
+    "dominio_com_aspas": _gmail("['power\"dent.com.br']"),
+    "dominio_com_chaves": _gmail('["{a}.com"]'),
+    "dominio_com_dois_pontos": _gmail('["a:b.com"]'),
+    "dominio_unicode": _gmail('["pówerdent.com.br"]'),
+    "dominio_vazio": _gmail("['']"),
+    "dominio_longo_demais": _gmail('["' + "a" * 64 + '.com.br"]'),
+    "dominios_demais": _gmail("[" + ", ".join(f"d{i}.com.br" for i in range(21)) + "]"),
+    "dominios_duplicados": _gmail("[powerdent.com.br, powerdent.com.br]"),
+    "ferramenta_mail_send": "agente: x\nferramentas: [mail_send]\ngmail:\n  dominios: [a.com]\n",
+}
+
+
+@pytest.mark.parametrize("caso", sorted(GMAIL_INVALIDAS))
+def test_gmail_invalido_levanta(tmp_path: Path, caso: str) -> None:
+    with pytest.raises(PoliticaInvalida):
+        carregar_politica(_gravar(tmp_path, "x.yaml", GMAIL_INVALIDAS[caso]))
+
+
+def test_politica_real_do_mkt_powerdente_carrega_com_gmail() -> None:
+    real = Path(__file__).resolve().parents[2] / "plataforma-infra" / "deploy" / "politicas"
+    p = carregar_politicas(real)["mkt-powerdente"]
+    assert set(p.ferramentas) == {"wa_conversas", "wa_search", "wa_thread", "mail_search", "mail_thread"}
+    assert p.gmail_dominios == ("powerdent.com.br", "auaha.com.br")
+    assert p.grupos_com_privados_por_nome == ("Power Communication",)

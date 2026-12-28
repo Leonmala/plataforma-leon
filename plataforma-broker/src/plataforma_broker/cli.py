@@ -1,7 +1,9 @@
 """CLI do broker: `python -m plataforma_broker <comando>` (só via `docker compose exec broker ...` no host).
 
 Config por variáveis de ambiente: DADOS_DIR (/dados), MCP_HOST, MCP_PORT (8700), INGEST_HOST,
-INGEST_PORT (8701), DONO_NUMERO. A saída de `token emitir` é só o token (uma vez, em stdout).
+INGEST_PORT (8701), DONO_NUMERO (e HTTPS_PROXY, para falar com o Google). A saída de `token emitir` é só o
+token (uma vez, em stdout). `google url|codigo|status` autoriza o Google (gmail.readonly + gmail.send; hoje só
+se LÊ). Nunca imprime token.
 """
 
 from __future__ import annotations
@@ -23,6 +25,10 @@ import uvicorn
 from starlette.applications import Starlette
 
 from plataforma_broker.auditoria import Auditoria
+from plataforma_broker.ferramentas_mail import FerramentasMail
+from plataforma_broker.gmail import ClienteGmail
+from plataforma_broker.google_auth import ContaGoogle, ErroGoogle, GoogleIndisponivel
+from plataforma_broker.google_http import Transporte, TransporteUrllib
 from plataforma_broker.ingest_api import criar_app_ingest
 from plataforma_broker.mcp_server import canonico_padrao, criar_app_mcp
 from plataforma_broker.politica import Politica, PoliticaInvalida, carregar_politicas
@@ -148,9 +154,14 @@ class _Contexto:
         cfg: Config,
         abrir_armazem: Callable[[Config], ArmazemLike],
         canonico: Callable[[str], str],
+        transporte: Transporte | None = None,
+        relogio: Callable[[], float] | None = None,
     ) -> None:
         self.cfg = cfg
         self.canonico = canonico
+        self._transporte = transporte
+        self._relogio = relogio
+        self._conta: ContaGoogle | None = None
         self._abrir = abrir_armazem
         self._armazem: ArmazemLike | None = None
         self._tokens: Tokens | None = None
@@ -173,6 +184,21 @@ class _Contexto:
         if self._armazem is None:
             self._armazem = self._abrir(self.cfg)
         return self._armazem
+
+    @property
+    def transporte(self) -> Transporte:
+        if self._transporte is None:
+            self._transporte = TransporteUrllib()  # opener com o proxy do ambiente (HTTPS_PROXY)
+        return self._transporte
+
+    @property
+    def conta(self) -> ContaGoogle:
+        if self._conta is None:
+            if self._relogio is None:
+                self._conta = ContaGoogle(self.cfg.dados / "google", self.transporte)
+            else:
+                self._conta = ContaGoogle(self.cfg.dados / "google", self.transporte, self._relogio)
+        return self._conta
 
     def fechar(self) -> None:
         if self._armazem is not None:
@@ -267,6 +293,43 @@ def _cmd_audit_verify(ctx: _Contexto, args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_google_url(ctx: _Contexto, args: argparse.Namespace) -> int:
+    try:
+        url = ctx.conta.gerar_url()
+    except ErroGoogle as e:
+        return _erro(str(e))
+    ctx.auditar("google_url")
+    print(url)
+    return 0
+
+
+def _cmd_google_codigo(ctx: _Contexto, args: argparse.Namespace) -> int:
+    entrada = sys.stdin.read() if args.entrada == "-" else str(args.entrada)  # `-`: não passa pelo `ps`
+    try:
+        email = ctx.conta.trocar_codigo(entrada)
+    except GoogleIndisponivel as e:
+        print(f"erro: Google indisponível: {e}", file=sys.stderr)
+        return 1
+    except ErroGoogle as e:
+        return _erro(str(e))
+    ctx.auditar("google_codigo")
+    print(f"OK: Gmail autorizado (leitura e envio; hoje só leitura é usada) para {email}")
+    return 0
+
+
+def _cmd_google_status(ctx: _Contexto, args: argparse.Namespace) -> int:
+    st = ctx.conta.status()
+    ctx.auditar("google_status")
+    print(f"autorizado: {'sim' if st.autorizado else 'não'}")
+    print(f"escopos: {' '.join(st.escopos) or '-'}")
+    print(f"conta: {st.conta or '-'}")
+    return 0
+
+
+def _criar_mail(ctx: _Contexto, auditoria: Auditoria, politicas: Mapping[str, Politica]) -> FerramentasMail:
+    return FerramentasMail(ClienteGmail(ctx.conta, ctx.transporte), auditoria, politicas)
+
+
 def _carregar_politicas(cfg: Config) -> dict[str, Politica] | None:
     try:
         return carregar_politicas(cfg.dados / "politicas")
@@ -322,13 +385,16 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
         args={"politicas": {n: p.hash for n, p in politicas.items()}},
     )
     logger.info("politicas carregadas: %s", ", ".join(sorted(politicas)) or "(nenhuma)")
-    mcp_app = criar_app_mcp(armazem, tokens, auditoria, politicas, canonico=ctx.canonico)
+    mail = _criar_mail(ctx, auditoria, politicas)
+    mcp_app = criar_app_mcp(armazem, tokens, auditoria, politicas, canonico=ctx.canonico, mail=mail)
     ingest_app = criar_app_ingest(armazem, tokens, auditoria)
     return asyncio.run(servir(cfg, mcp_app, ingest_app))
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="plataforma_broker", description="Broker de acesso (WhatsApp, leitura).")
+    p = argparse.ArgumentParser(
+        prog="plataforma_broker", description="Broker de acesso (WhatsApp e Gmail, leitura)."
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def comando(grupo: Any, nome: str, funcao: Callable[[_Contexto, argparse.Namespace], int]) -> Any:
@@ -360,6 +426,13 @@ def _parser() -> argparse.ArgumentParser:
 
     politica = sub.add_parser("politica").add_subparsers(dest="sub", required=True)
     comando(politica, "testar", _cmd_politica_testar).add_argument("agente")
+
+    google = sub.add_parser("google").add_subparsers(dest="sub", required=True)
+    comando(google, "url", _cmd_google_url)
+    comando(google, "codigo", _cmd_google_codigo).add_argument(
+        "entrada", help="endereço de retorno completo, ou só o code (`-` lê do stdin)"
+    )
+    comando(google, "status", _cmd_google_status)
     return p
 
 
@@ -369,6 +442,8 @@ def main(
     env: Mapping[str, str] | None = None,
     abrir_armazem: Callable[[Config], ArmazemLike] | None = None,
     canonico: Callable[[str], str] | None = None,
+    transporte: Transporte | None = None,
+    relogio: Callable[[], float] | None = None,
 ) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -378,7 +453,9 @@ def main(
         cfg = config_do_ambiente(os.environ if env is None else env)
     except ValueError as e:
         return _erro(str(e))
-    ctx = _Contexto(cfg, abrir_armazem or _abrir_armazem_real, canonico or canonico_padrao)
+    ctx = _Contexto(
+        cfg, abrir_armazem or _abrir_armazem_real, canonico or canonico_padrao, transporte, relogio
+    )
     try:
         return int(args.funcao(ctx, args))
     finally:

@@ -14,10 +14,16 @@ from typing import Any
 
 import yaml
 
-FERRAMENTAS_VALIDAS = frozenset({"wa_conversas", "wa_search", "wa_thread"})
+FERRAMENTAS_VALIDAS = frozenset({"wa_conversas", "wa_search", "wa_thread", "mail_search", "mail_thread"})
+FERRAMENTAS_MAIL = frozenset({"mail_search", "mail_thread"})
 _AGENTE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_CHAVES_TOPO = {"agente", "ferramentas", "whatsapp"}
+_CHAVES_TOPO = {"agente", "ferramentas", "whatsapp", "gmail"}
 _CHAVES_WA = {"conversas", "grupos_com_privados", "grupos_com_privados_por_nome"}
+_CHAVES_GMAIL = {"dominios"}
+MAX_DOMINIOS = 20
+# Domínio de e-mail: minúsculo, sem `@` nem curinga, sintaxe de hostname (rótulos de 1 a 63), com ponto.
+_ROTULO = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DOMINIO = re.compile(rf"(?=.{{4,253}}$)(?:{_ROTULO}\.)+{_ROTULO}")
 _CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -32,10 +38,17 @@ class Politica:
     conversas: Sequence[str] = ()
     grupos_com_privados: Sequence[str] = ()
     grupos_com_privados_por_nome: Sequence[str] = ()
+    gmail_dominios: Sequence[str] = ()  # domínios exatos (sem subdomínio) cujos e-mails o agente pode ler
     hash: str = field(default="", compare=False)  # SHA-256 do arquivo (auditoria da partida)
 
     def __post_init__(self) -> None:
-        for campo in ("ferramentas", "conversas", "grupos_com_privados", "grupos_com_privados_por_nome"):
+        for campo in (
+            "ferramentas",
+            "conversas",
+            "grupos_com_privados",
+            "grupos_com_privados_por_nome",
+            "gmail_dominios",
+        ):
             object.__setattr__(self, campo, tuple(getattr(self, campo)))
 
 
@@ -68,6 +81,21 @@ def _lista_de_textos(valor: Any, onde: str, *, jid: bool) -> tuple[str, ...]:
             raise PoliticaInvalida(f"{onde}: {item!r} não é um JID (curingas não são aceitos)")
         saida.append(item)
     return tuple(saida)
+
+
+def _dominios(valor: Any, onde: str) -> tuple[str, ...]:
+    if not isinstance(valor, list) or not valor:
+        raise PoliticaInvalida(f"{onde}: deve ser uma lista não vazia")
+    if len(valor) > MAX_DOMINIOS:
+        raise PoliticaInvalida(f"{onde}: no máximo {MAX_DOMINIOS} domínios")
+    for item in valor:
+        if not isinstance(item, str) or not _DOMINIO.fullmatch(item):
+            raise PoliticaInvalida(
+                f"{onde}: {item!r} não é um domínio (minúsculo, sem @ nem curinga, ex.: exemplo.com.br)"
+            )
+    if len(set(valor)) != len(valor):
+        raise PoliticaInvalida(f"{onde}: domínios repetidos")
+    return tuple(valor)
 
 
 def _chaves_estritas(mapa: Any, permitidas: set[str], onde: str) -> dict[str, Any]:
@@ -103,6 +131,14 @@ def carregar_politica(caminho: Path) -> Politica:
         if desconhecidas:
             raise PoliticaInvalida(f"ferramentas desconhecidas: {', '.join(desconhecidas)}")
         wa = _chaves_estritas(topo.get("whatsapp", {}), _CHAVES_WA, "whatsapp")
+        gmail_dominios: tuple[str, ...] = ()
+        if "gmail" in topo:
+            gmail = _chaves_estritas(topo["gmail"], _CHAVES_GMAIL, "gmail")
+            if "dominios" not in gmail:
+                raise PoliticaInvalida("gmail.dominios: obrigatório quando há `gmail`")
+            gmail_dominios = _dominios(gmail["dominios"], "gmail.dominios")
+        if FERRAMENTAS_MAIL & set(ferramentas) and not gmail_dominios:
+            raise PoliticaInvalida("mail_search/mail_thread exigem `gmail.dominios` na política")
         return Politica(
             agente=agente,
             ferramentas=ferramentas,
@@ -113,6 +149,7 @@ def carregar_politica(caminho: Path) -> Politica:
             grupos_com_privados_por_nome=_lista_de_textos(
                 wa.get("grupos_com_privados_por_nome", []), "whatsapp.grupos_com_privados_por_nome", jid=False
             ),
+            gmail_dominios=gmail_dominios,
             hash=hashlib.sha256(bruto).hexdigest(),
         )
     except PoliticaInvalida as e:
