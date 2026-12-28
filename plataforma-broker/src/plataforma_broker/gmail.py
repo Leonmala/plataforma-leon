@@ -17,6 +17,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from email.utils import getaddresses
 from html.parser import HTMLParser
 from typing import Any
@@ -104,8 +106,18 @@ def mensagem_permitida(msg: Mapping[str, Any], dominios: Iterable[str]) -> bool:
     return False
 
 
+def _decodificar_rfc2047(valor: str) -> str:
+    """Só para EXIBIÇÃO (nome e assunto). Nunca use antes da checagem de domínio: o addr-spec nunca vem
+    codificado e decodificar antes deixaria um nome forjado (=?..?= com "<x@dominio>") virar endereço."""
+    try:
+        return str(make_header(decode_header(valor)))
+    except (HeaderParseError, LookupError, UnicodeDecodeError, ValueError):
+        return valor
+
+
 def _texto_cabecalho(msg: Mapping[str, Any], nome: str) -> str:
-    return " ".join(" ".join(_valores(msg, nome)).split())[:MAX_CABECALHO]
+    bruto = " ".join(" ".join(_valores(msg, nome)).split())
+    return " ".join(_decodificar_rfc2047(bruto).split())[:MAX_CABECALHO]
 
 
 def _data_iso(msg: Mapping[str, Any]) -> str | None:
