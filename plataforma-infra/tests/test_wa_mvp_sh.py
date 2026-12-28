@@ -109,7 +109,7 @@ case "$1 ${2:-}" in
     PATH="$BINFAKE:$PATH" sh "$ESTADO/run-$n.sh"
     exit $? ;;
   "exec -i")
-    [ "$3" = hermes-agent ] || exit 98
+    [ "$3" = "${HERMES_CONTAINER:-hermes-agent}" ] || exit 98
     n="$(cont hermes)"
     HERMES_N="$n" PATH="$BINFAKE:$PATH" sh -c "${@: -1}"
     exit $? ;;
@@ -571,3 +571,14 @@ def test_outros_servicos_existem_no_compose() -> None:
     nomes = set(m.group(1).split())
     assert nomes <= set(compose["services"])
     assert nomes == set(compose["services"]) - {"broker", "arquivador"}
+
+
+def test_nome_do_container_do_hermes_por_variavel(amb: Ambiente) -> None:
+    """No host real o container se chama como o compose do WebUI manda (ex.: <projeto>-hermes-agent-1)."""
+    nome = "hermes-webui-xyz-hermes-agent-1"
+    r = amb.rodar(HERMES_CONTAINER=nome)
+    assert r.returncode == 0, saida(r)
+    assert amb.indice(f"inspect -f {{{{.State.Running}}}} {nome}") >= 0
+    assert amb.indice(f"exec -i {nome} sh -c") >= 0
+    assert amb.indice(f"network connect plataforma_net-mcp {nome}") >= 0
+    assert not any(ln.endswith(" hermes-agent") for ln in amb.linhas())
