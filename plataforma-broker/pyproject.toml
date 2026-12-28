@@ -3,7 +3,13 @@ name = "plataforma-broker"
 version = "0.0.0"
 description = "Broker (MCP + políticas + adaptadores) e verificador (aprovações + TOTP) da plataforma-leon"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "mcp>=2.3,<3",
+    "uvicorn>=0.30",
+    "starlette>=0.40",
+    "pyyaml>=6",
+    "tzdata>=2024.1",
+]
 
 [dependency-groups]
 dev = [
@@ -11,6 +17,8 @@ dev = [
     "hypothesis>=6",
     "ruff>=0.8",
     "mypy>=1.13",
+    "types-PyYAML>=6",
+    "httpx2>=2.10",
 ]
 
 [tool.uv]
