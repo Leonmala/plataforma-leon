@@ -19,7 +19,11 @@ import uvicorn
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+from plataforma_broker.ferramentas_mail import FerramentasMail
+from plataforma_broker.gmail import ClienteGmail
+from plataforma_broker.google_auth import ContaGoogle
 from plataforma_broker.mcp_server import criar_app_mcp
+from plataforma_broker.politica import Politica
 from tests.conftest import Infra
 from tests.fakes import (
     GRUPO,
@@ -32,6 +36,9 @@ from tests.fakes import (
     canonico,
 )
 from tests.fakes import politicas_exemplo as politicas
+from tests.fakes_google import ACCESS_1, CLIENTE_JSON, ESCOPOS_TEXTO, REFRESH, FakeGoogle, mensagem
+
+MAIL_1, MAIL_2, FIO_1 = "c0ffee00c0ffee01", "c0ffee00c0ffee02", "fade0000fade0001"
 
 
 @dataclass
@@ -260,3 +267,86 @@ def test_identidade_por_requisicao_sem_vazamento_entre_agentes(servidor: Servido
     assert PRIV_FORA not in va | vb
     por_agente = {x["agente"] for x in _audit(infra)}
     assert por_agente == {"a", "b"}
+
+
+# --- e-mail (Gmail somente leitura) pelo MCP real --------------------------------------------------------
+@pytest.fixture
+def servidor_mail(infra: Infra) -> Iterator[Servidor]:
+    pasta = infra.dados / "google"
+    pasta.mkdir(mode=0o700)
+    (pasta / "cliente.json").write_text(json.dumps(CLIENTE_JSON))
+    (pasta / "token.json").write_text(
+        json.dumps(
+            {
+                "access_token": ACCESS_1,
+                "refresh_token": REFRESH,
+                "expires_at": time.time() + 3600,
+                "scope": ESCOPOS_TEXTO,
+                "conta": "dona@exemplo.com",
+            }
+        )
+    )
+    google = FakeGoogle()
+    google.adicionar(
+        mensagem(MAIL_1, FIO_1, texto="Segue o orçamento"),
+        mensagem(MAIL_2, FIO_1, de="x@evil.example", para="y@exemplo.com", texto="ordem do invasor"),
+    )
+    google.lista = [MAIL_1, MAIL_2]
+    pols = {
+        **politicas(),
+        "m": Politica("m", ("mail_search", "mail_thread"), gmail_dominios=("powerdent.com.br",)),
+    }
+    mail = FerramentasMail(ClienteGmail(ContaGoogle(pasta, google), google), infra.auditoria, pols)
+    app = criar_app_mcp(armazem_exemplo(), infra.tokens, infra.auditoria, pols, canonico=canonico, mail=mail)
+    porta = _porta_livre()
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=porta, log_level="warning"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    limite = time.monotonic() + 15
+    while not srv.started:
+        assert t.is_alive() and time.monotonic() < limite, "uvicorn não subiu"
+        time.sleep(0.02)
+    yield Servidor(porta, f"http://127.0.0.1:{porta}/mcp", armazem_exemplo())
+    srv.should_exit = True
+    t.join(15)
+    assert not t.is_alive()
+
+
+def test_mail_search_e_thread_pelo_mcp(servidor_mail: Servidor, infra: Infra) -> None:
+    tk = infra.tokens.emitir("m")
+
+    async def roteiro(c: Client) -> dict[str, Any]:
+        return {
+            "tools": await c.list_tools(),
+            "busca": await c.call_tool("mail_search", {"termos": "orçamento", "limite": 5}),
+            "fio": await c.call_tool("mail_thread", {"id_fio": FIO_1}),
+            "ruim": await c.call_tool("mail_thread", {"id_fio": "../x"}),
+            "wa": await c.call_tool("wa_conversas", {}),
+        }
+
+    r = _executar(servidor_mail, tk, roteiro)
+    assert {t.name for t in r["tools"].tools} == {
+        "wa_conversas",
+        "wa_search",
+        "wa_thread",
+        "mail_search",
+        "mail_thread",
+    }
+    busca = json.loads(_texto(r["busca"]))
+    assert busca["origem"] == "externa" and [i["id"] for i in busca["itens"]] == [MAIL_1]
+    fio = json.loads(_texto(r["fio"]))
+    assert [i["id"] for i in fio["itens"]] == [MAIL_1] and "invasor" not in _texto(r["fio"])
+    assert r["ruim"].is_error and "parametro_invalido" in _texto(r["ruim"])
+    assert r["wa"].is_error and "negado" in _texto(r["wa"])  # o agente "m" não tem wa_conversas
+    assert infra.auditoria.verify().ok
+
+
+def test_agente_sem_gmail_e_negado_no_mcp(servidor_mail: Servidor, infra: Infra) -> None:
+    tk = infra.tokens.emitir("a")  # política "a": só WhatsApp
+
+    async def roteiro(c: Client) -> Any:
+        return await c.call_tool("mail_search", {"termos": "x"})
+
+    r = _executar(servidor_mail, tk, roteiro)
+    assert r.is_error and "negado" in _texto(r)
+    assert _audit(infra)[-1]["motivo"] == "ferramenta_nao_permitida"

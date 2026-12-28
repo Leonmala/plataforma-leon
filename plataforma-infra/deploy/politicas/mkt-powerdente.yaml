@@ -1,8 +1,13 @@
-# Política do agente mkt-powerdente (spec fase-2-3-mvp-wa.md, seção 2). Copiada para /dados/politicas/ do broker
-# por deploy/wa-mvp.sh; o broker lê na partida (inválida -> o serviço não sobe). Nega por padrão.
+# Política do agente mkt-powerdente (spec fase-2-3-mvp-wa.md, seção 2; Gmail: fase 5 enxuta, somente leitura).
+# Copiada para /dados/politicas/ do broker por deploy/wa-mvp.sh e deploy/google-autorizar.sh; o broker lê na
+# partida (inválida -> o serviço não sobe). Nega por padrão.
 agente: mkt-powerdente
-ferramentas: [wa_conversas, wa_search, wa_thread]
+ferramentas: [wa_conversas, wa_search, wa_thread, mail_search, mail_thread]
 whatsapp:
   conversas: []                                  # JIDs exatos
   grupos_com_privados: []                        # JID de grupo: o grupo + privados com cada membro ATUAL
   grupos_com_privados_por_nome: ["Power Communication"]  # idem por nome; nome ambíguo (2+ grupos) -> nega e audita
+gmail:
+  # E-mails trocados (ida e volta: From, To ou Cc) com estes domínios EXATOS (subdomínio não vale). Sem curingas.
+  # PROVISÓRIO até o Leon confirmar os domínios definitivos.
+  dominios: ["powerdent.com.br", "auaha.com.br"]
