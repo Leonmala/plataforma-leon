@@ -21,3 +21,10 @@ export function mascarar(valor: string | null | undefined): string {
   const parte = valor.split("@")[0] ?? "";
   return `***${parte.slice(-2)}`;
 }
+
+/** Só o nome do erro (a mensagem pode carregar dados de quem chamou). */
+export function nomeErro(e: unknown): string {
+  return typeof e === "object" && e !== null && typeof (e as { name?: unknown }).name === "string"
+    ? (e as { name: string }).name
+    : "Erro";
+}
