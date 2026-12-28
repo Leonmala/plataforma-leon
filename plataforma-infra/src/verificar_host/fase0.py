@@ -58,7 +58,7 @@ SUBREDES_FIXAS = (*(f"10.231.{i}.0/24" for i in range(1, 6)), "10.231.10.0/24", 
 # ouvintes reais: serviço -> {rede (sem prefixo): porta}. O broker escuta cada porta SÓ no IP da rede dela.
 OUVINTES_REAIS = {"broker": {"net-mcp": 8700, "net-ingest": 8701}}
 # exceção do MVP (A0.8): container de fora -> rede do projeto em que pode estar (e só o broker:8700 nela)
-EXCECOES_MVP = {"hermes-agent": "net-mcp"}
+EXCECOES_MVP = {os.environ.get("HERMES_CONTAINER") or "hermes-agent": "net-mcp"}
 PORTA_MCP = 8700
 VARS_PROXY = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy")
 

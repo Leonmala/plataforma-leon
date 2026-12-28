@@ -19,7 +19,7 @@ set -uo pipefail
 AQUI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE="$AQUI/../compose.yaml"
 PROJETO="plataforma"
-HERMES="hermes-agent"
+HERMES="${HERMES_CONTAINER:-hermes-agent}"  # nome real do container do Hermes (ex.: o do compose do WebUI)
 IP_MCP="10.231.10.2"
 IP_INGEST="10.231.11.2"
 PORTA_MCP=8700
