@@ -121,6 +121,44 @@ def test_mensagem_com_dominio_exato_passa(kw: dict[str, str]) -> None:
     assert mensagem_permitida(_msg(**kw), DOMS)
 
 
+# RFC 2047: o endereço (addr-spec) nunca vem codificado; só o nome de exibição e o assunto. A checagem de
+# domínio roda no cabeçalho BRUTO (decodificar antes poderia injetar "<x@dominio>" falso pelo nome).
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"de": "=?utf-8?q?Jo=C3=A3o_Silva?= <joao@powerdent.com.br>", "para": "x@exemplo.com"},
+        {"de": "x@exemplo.com", "para": "=?utf-8?b?TWFyaWEsIEFuYQ==?= <ana@auaha.com.br>"},
+    ],
+)
+def test_nome_codificado_rfc2047_com_dominio_certo_passa(kw: dict[str, str]) -> None:
+    assert mensagem_permitida(_msg(**kw), DOMS)
+
+
+@pytest.mark.parametrize(
+    "de",
+    [
+        "=?utf-8?q?fulano=40powerdent=2Ecom=2Ebr?= <x@evil.com>",
+        "=?utf-8?q?=3Cfulano=40powerdent=2Ecom=2Ebr=3E?= <x@evil.com>",
+        "=?utf-8?b?PGZ1bGFub0Bwb3dlcmRlbnQuY29tLmJyPg==?= <x@evil.com>",
+    ],
+)
+def test_dominio_permitido_escondido_no_nome_codificado_nao_passa(de: str) -> None:
+    assert not mensagem_permitida(_msg(de=de, para="y@exemplo.com"), DOMS)
+
+
+def test_resumo_decodifica_rfc2047_no_nome_e_no_assunto() -> None:
+    r = resumo_da_mensagem(
+        _msg(de="=?utf-8?q?Jo=C3=A3o?= <joao@powerdent.com.br>", assunto="=?utf-8?b?RMO6dmlkYQ==?=")
+    )
+    assert r["de"] == "João <joao@powerdent.com.br>"
+    assert r["assunto"] == "Dúvida"
+
+
+def test_rfc2047_invalido_nao_quebra_o_resumo() -> None:
+    r = resumo_da_mensagem(_msg(assunto="=?x-charset-inexistente?q?abc?= fim"))
+    assert "fim" in r["assunto"]
+
+
 @pytest.mark.parametrize(
     "kw",
     [
