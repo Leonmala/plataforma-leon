@@ -47,16 +47,16 @@ from casa_agentes.constantes import (
     PADRAO_ID_TELEGRAM,
     PASTAS_DO_PERFIL,
     PLATAFORMAS_CONHECIDAS,
+    PREFIXO_OAUTH_ANTHROPIC,
     PREFIXOS_PROIBIDOS_NO_ENV,
     TOOLSET_BROKER,
     TOOLSET_MEMORIA,
     TOOLSETS_NUCLEO,
     URL_BROKER,
     VARIAVEIS_ANTHROPIC,
-    PREFIXO_OAUTH_ANTHROPIC,
-    VARIAVEL_OAUTH_ANTHROPIC,
     VARIAVEL_DA_CHAVE,
     VARIAVEL_DO_BROKER,
+    VARIAVEL_OAUTH_ANTHROPIC,
     VARIAVEL_TELEGRAM_BOT,
     VARIAVEL_TELEGRAM_DONO,
 )
@@ -398,7 +398,8 @@ def _aplicar_agente(agente: Agente, casa_home: Path, segredos: Path | None) -> t
             variavel = _variavel_da_chave(agente.provider, chave)
             novos_env[variavel] = chave
             # a outra variável da Anthropic sai: as duas juntas deixariam o Hermes escolher a errada
-            remover_chave = frozenset(VARIAVEIS_ANTHROPIC - {variavel}) if agente.provider == "anthropic" else frozenset()
+            if agente.provider == "anthropic":
+                remover_chave = frozenset(VARIAVEIS_ANTHROPIC - {variavel})
         if token is not None:
             novos_env[VARIAVEL_DO_BROKER] = token
     telegram_ligado, vars_telegram, avisos = _decidir_telegram(agente, segredos, atual)

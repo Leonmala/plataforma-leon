@@ -424,7 +424,7 @@ def test_grava_chave_e_token_no_env_de_cada_perfil(raiz_valida: Path, tmp_path: 
 
 
 def test_token_oauth_da_anthropic_vai_para_anthropic_token(raiz_valida: Path, tmp_path: Path) -> None:
-    # A chave da Marina é um token OAuth (prefixo sk-ant-oat): o Hermes o lê de ANTHROPIC_TOKEN, não de API_KEY.
+    # A chave da Marina é token OAuth (prefixo sk-ant-oat): o Hermes lê de ANTHROPIC_TOKEN, não de API_KEY.
     casa_home, estado = tmp_path / "casa", tmp_path / "estado"
     p = perfil(casa_home, "mkt-teste")
     p.mkdir(parents=True)

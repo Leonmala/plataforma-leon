@@ -1,4 +1,4 @@
-"""`python -m casa_agentes <comando>`: validar | aplicar | gestor | gateway | saude <gateway|gestor> | status."""
+"""`python -m casa_agentes <comando>`: validar | aplicar | gestor | gateway | saude <alvo> | status."""
 
 import os
 import sys

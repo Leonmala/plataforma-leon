@@ -514,19 +514,31 @@ def test_plataformas_conhecidas_do_hermes_1_0_5() -> None:
 
 
 def _constante_do_broker(nome: str) -> set[str]:
-    """Lê (sem importar) uma constante de conjunto do politica.py do broker no mesmo repositório."""
+    """Lê (sem importar) uma constante de conjunto do politica.py do broker no mesmo repositório.
+
+    Aceita literal, `frozenset({...})`, nome de outra constante e uniões com `|` (ex.: `frozenset(...) | VAULT`).
+    """
     fonte = (REPO / "plataforma-broker" / "src" / "plataforma_broker" / "politica.py").read_text(
         encoding="utf-8"
     )
-    for no in ast.walk(ast.parse(fonte)):
-        if isinstance(no, ast.Assign) and any(isinstance(t, ast.Name) and t.id == nome for t in no.targets):
-            valor = (
-                ast.literal_eval(no.value.args[0])
-                if isinstance(no.value, ast.Call)
-                else ast.literal_eval(no.value)
-            )
-            return {str(v) for v in valor}
-    raise AssertionError(f"{nome} não encontrado no politica.py do broker")
+    arvore = ast.parse(fonte)
+
+    def avaliar(no: ast.expr) -> set[str]:
+        if isinstance(no, ast.BinOp) and isinstance(no.op, ast.BitOr):
+            return avaliar(no.left) | avaliar(no.right)
+        if isinstance(no, ast.Name):
+            return buscar(no.id)
+        if isinstance(no, ast.Call):
+            return {str(v) for v in ast.literal_eval(no.args[0])}
+        return {str(v) for v in ast.literal_eval(no)}
+
+    def buscar(alvo: str) -> set[str]:
+        for no in ast.walk(arvore):
+            if isinstance(no, ast.Assign) and any(isinstance(t, ast.Name) and t.id == alvo for t in no.targets):
+                return avaliar(no.value)
+        raise AssertionError(f"{alvo} não encontrado no politica.py do broker")
+
+    return buscar(nome)
 
 
 def test_replica_da_politica_cobre_o_carregador_do_broker() -> None:
@@ -538,3 +550,4 @@ def test_replica_da_politica_cobre_o_carregador_do_broker() -> None:
     assert _constante_do_broker("_CHAVES_WA") <= set(replica.CHAVES_WA)
     assert _constante_do_broker("_CHAVES_ESCRITA") <= set(replica.CHAVES_ESCRITA)
     assert _constante_do_broker("_CHAVES_GMAIL") <= set(replica.CHAVES_GMAIL)
+    assert _constante_do_broker("_CHAVES_VAULT") <= set(replica.CHAVES_VAULT)

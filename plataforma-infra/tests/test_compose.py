@@ -331,7 +331,7 @@ def test_servico_real_tem_build_user_e_dockerfile(servicos: dict[str, dict[str, 
 @pytest.mark.parametrize("nome", sorted(REAIS))
 def test_dockerfile_normaliza_permissoes_do_codigo(nome: str) -> None:
     # O COPY leva o modo dos arquivos do clone; um git pull com umask 077 deixou o código 0600 e o broker (uid
-    # 10001) não conseguiu lê-lo (pedido 007). A etapa final sempre deixa o código legível e sem escrita alheia.
+    # 10001) não conseguiu lê-lo (pedido 007). A etapa final deixa o código legível e sem escrita alheia.
     texto = _dockerfile(nome)
     final = texto[texto.rindex("\nFROM ") :]
     antes_do_user = final[: final.rindex("\nUSER ")]
