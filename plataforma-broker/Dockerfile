@@ -34,5 +34,7 @@ ENV PATH=/app/.venv/bin:$PATH \
 WORKDIR /app
 # código e venv ficam de root, somente leitura para o 10001 (e a raiz do container é read_only no compose)
 COPY --from=build /app /app
+# o COPY herda o modo dos arquivos do clone do host (umask 077 -> 0600, ilegível pelo 10001): normaliza aqui
+RUN chmod -R a+rX,go-w /app
 USER 10001:10001
 CMD ["python", "-m", "plataforma_broker", "serve"]

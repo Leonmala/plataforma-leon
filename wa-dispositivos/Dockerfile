@@ -31,5 +31,7 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# o COPY herda o modo dos arquivos do clone do host (umask 077 -> 0600, ilegível pelo uid do serviço): normaliza aqui
+RUN chmod -R a+rX,go-w /app
 USER 10003:10003
 CMD ["node", "dist/arquivador/main.js"]

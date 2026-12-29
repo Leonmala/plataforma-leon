@@ -31,46 +31,64 @@ from typing import Any, Protocol, TextIO
 
 PROJETO = "plataforma"
 PREFIXO_REDE = PROJETO + "_"
-VAZIOS = ("broker", "verificador", "arquivador", "midia-worker", "mensageiro", "hermes-operadores")
+VAZIOS = (
+    "broker",
+    "verificador",
+    "arquivador",
+    "midia-worker",
+    "mensageiro",
+    "hermes-operadores",
+    "casa-gestor",
+)
 PROXY = "egress-proxy"
 TODOS = (*VAZIOS, PROXY)
 UIDS = {svc: str(10001 + i) for i, svc in enumerate(VAZIOS)}
+UIDS["casa-gestor"] = UIDS["hermes-operadores"]  # a casa e o gestor dividem o volume casa-hermes: mesmo uid
 ACEITES = ("A0.4", "A0.5", "A0.6", "A0.6b", "A0.7", "A0.8", "A0.9")
 
 # redes (sem o prefixo do projeto) -> serviços que dividem cada uma; igual ao compose.yaml
 MEMBROS_DAS_REDES = {
-    "net-mcp": ("hermes-operadores", "broker"),
+    "net-mcp": ("hermes-operadores", "broker", "casa-gestor"),
     "net-ingest": ("arquivador", "broker"),
     "net-ingest-midia": ("midia-worker", "broker"),
     "net-aprov": ("broker", "verificador", "mensageiro"),
+    "net-casa": ("broker", "casa-gestor"),
     "egress-broker": ("broker", PROXY),
     "egress-arquivador": ("arquivador", PROXY),
     "egress-midia-worker": ("midia-worker", PROXY),
     "egress-mensageiro": ("mensageiro", PROXY),
     "egress-hermes-operadores": ("hermes-operadores", PROXY),
+    "egress-casa-gestor": ("casa-gestor", PROXY),
     "saida": (PROXY,),
 }
 # serviços com imagem real: sem curl/nc dentro, sondados por container descartável na rede deles
-REAIS = ("broker", "verificador", "arquivador", "mensageiro")
+REAIS = ("broker", "verificador", "arquivador", "mensageiro", "hermes-operadores", "casa-gestor")
 # serviços que podem não existir: o mensageiro tem `profiles: [chip]` e só sobe quando houver chip
 OPCIONAIS = ("mensageiro",)
-# sub-redes fixas do compose (egress 1-5; net-mcp, net-ingest e net-aprov com IP fixo): sem colisão com o host
+# sub-redes fixas do compose (egress 1-6; net-mcp/ingest/aprov/casa com IP fixo): sem colisão com o host
 SUBREDES_FIXAS = (
-    *(f"10.231.{i}.0/24" for i in range(1, 6)),
+    *(f"10.231.{i}.0/24" for i in range(1, 7)),
     "10.231.10.0/24",
     "10.231.11.0/24",
     "10.231.12.0/24",
+    "10.231.13.0/24",
 )
 # ouvintes reais: serviço -> {rede (sem prefixo): porta}. Cada porta só escuta no IP da rede dela
-# (o /interno do broker, 8702, só na net-aprov: nunca na net-mcp nem na net-ingest).
+# (o /interno do broker, 8702, só na net-aprov; o /admin, 8703, só na net-casa; o status, 8710, na net-mcp)
 OUVINTES_REAIS = {
-    "broker": {"net-mcp": 8700, "net-ingest": 8701, "net-aprov": 8702},
+    "broker": {"net-mcp": 8700, "net-ingest": 8701, "net-aprov": 8702, "net-casa": 8703},
     "verificador": {"net-aprov": 8800},
     "mensageiro": {"net-aprov": 8801},
+    "casa-gestor": {"net-mcp": 8710},
 }
-# exceção do MVP (A0.8): container de fora -> rede do projeto em que pode estar (e só o broker:8700 nela)
+# exceção do MVP (A0.8): container de fora -> rede do projeto em que pode estar (só o broker:8700 e o
+# status do gestor, 8710, nela: o status exige Bearer)
 EXCECOES_MVP = {os.environ.get("HERMES_CONTAINER") or "hermes-agent": "net-mcp"}
 PORTA_MCP = 8700
+PORTA_STATUS = 8710
+# único volume dividido de propósito: os perfis da casa (o gateway os usa; o gestor os aplica). O do
+# gestor (tokens admin/status e chaves) e os demais têm um dono só.
+VOLUMES_COMPARTILHADOS = {PREFIXO_REDE + "casa-hermes": {"hermes-operadores", "casa-gestor"}}
 VARS_PROXY = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy")
 
 FMT_PS = '{{.Names}}\\t{{.Label "com.docker.compose.project"}}'
@@ -99,8 +117,14 @@ CASOS_EGRESS = (
     ("mensageiro", "https://example.com", "env", False),
     ("mensageiro", "https://oauth2.googleapis.com", "env", False),
     ("hermes-operadores", "https://api.anthropic.com", "env", True),
+    ("hermes-operadores", "https://api.telegram.org", "env", True),
+    ("hermes-operadores", "https://github.com", "env", False),
     ("hermes-operadores", "https://example.com", "env", False),
     ("hermes-operadores", "https://web.whatsapp.com", "env", False),
+    ("casa-gestor", "https://github.com", "env", True),
+    ("casa-gestor", "https://api.anthropic.com", "env", False),
+    ("casa-gestor", "https://api.telegram.org", "env", False),
+    ("casa-gestor", "https://example.com", "env", False),
     ("verificador", "https://example.com", "x", False),
 )
 
@@ -317,7 +341,7 @@ class _Verificador:
             return self.falha_total("o compose up --wait falhou")
 
         if not self.descobrir():
-            return self.falha_total("não consegui descobrir/inspecionar os 7 containers do projeto")
+            return self.falha_total("não consegui descobrir/inspecionar os 8 containers do projeto")
         self.descobrir_fora()
 
         self.a05("A0.5", "")
@@ -558,7 +582,7 @@ class _Verificador:
                     if dst == "/dados":
                         volumes[svc] = nome
         for nome, quem in donos.items():
-            if len(quem) > 1:
+            if len(quem) > 1 and quem != VOLUMES_COMPARTILHADOS.get(nome):
                 for svc in quem:
                     problemas[svc].append(f"volume {nome} compartilhado entre {sorted(quem)}")
         for svc in self.todos:
@@ -767,6 +791,7 @@ class _Verificador:
         permitidos: set[tuple[str, int]] = set()
         for svc, portas in (
             ("broker", (PORTA_ESCUTA, *OUVINTES_REAIS["broker"].values())),
+            ("casa-gestor", (PORTA_STATUS,)),
             (PROXY, (PORTA_PROXY,)),
         ):
             redes = (self.inspecao[svc].get("NetworkSettings") or {}).get("Networks") or {}
@@ -776,11 +801,13 @@ class _Verificador:
                     if not v.get("IPAddress"):
                         continue
                     alvos.append((str(v["IPAddress"]), porta))
-                    if svc == "broker" and porta == PORTA_MCP and _sem_prefixo(nome_rede) == "net-mcp":
+                    na_mcp = _sem_prefixo(nome_rede) == "net-mcp"
+                    # a Marina só alcança na net-mcp o MCP do broker (8700) e o status do gestor (8710)
+                    if (svc, porta) in (("broker", PORTA_MCP), ("casa-gestor", PORTA_STATUS)) and na_mcp:
                         permitidos.add((str(v["IPAddress"]), porta))
-        permitidos.add(
-            ("broker", PORTA_MCP)
-        )  # o nome só resolve nas redes que o container divide com o broker
+        # o nome só resolve nas redes que o container divide com o broker / o gestor
+        permitidos.add(("broker", PORTA_MCP))
+        permitidos.add(("casa-gestor", PORTA_STATUS))
         hermes = [n for n in self.fora if re.search(r"hermes|webui|bancada", n, re.IGNORECASE)]
         if not hermes:
             self.reg(

@@ -423,6 +423,18 @@ def test_grava_chave_e_token_no_env_de_cada_perfil(raiz_valida: Path, tmp_path: 
     assert stat.S_IMODE((perfil(casa_home, "mkt-teste") / ".env").stat().st_mode) == 0o600
 
 
+def test_token_oauth_da_anthropic_vai_para_anthropic_token(raiz_valida: Path, tmp_path: Path) -> None:
+    # A chave da Marina é um token OAuth (prefixo sk-ant-oat): o Hermes o lê de ANTHROPIC_TOKEN, não de API_KEY.
+    casa_home, estado = tmp_path / "casa", tmp_path / "estado"
+    p = perfil(casa_home, "mkt-teste")
+    p.mkdir(parents=True)
+    (p / ".env").write_text("ANTHROPIC_API_KEY=antiga\n", encoding="utf-8")
+    oauth = "sk-ant-oat01-" + "f" * 30
+    segredos = montar_segredos(tmp_path, chave=oauth, tokens={"mkt-teste": "tok-mkt-0001"})
+    aplicar(repo=raiz_valida, casa_home=casa_home, estado=estado, segredos=segredos, commit=COMMIT)
+    assert ler_env(casa_home, "mkt-teste") == {"ANTHROPIC_TOKEN": oauth, "BROKER_TOKEN": "tok-mkt-0001"}
+
+
 def test_env_preserva_outras_chaves_e_nao_duplica(raiz_valida: Path, tmp_path: Path) -> None:
     casa_home, estado = tmp_path / "casa", tmp_path / "estado"
     p = perfil(casa_home, "mkt-teste")

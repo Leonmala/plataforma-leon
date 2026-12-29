@@ -52,6 +52,9 @@ from casa_agentes.constantes import (
     TOOLSET_MEMORIA,
     TOOLSETS_NUCLEO,
     URL_BROKER,
+    VARIAVEIS_ANTHROPIC,
+    PREFIXO_OAUTH_ANTHROPIC,
+    VARIAVEL_OAUTH_ANTHROPIC,
     VARIAVEL_DA_CHAVE,
     VARIAVEL_DO_BROKER,
     VARIAVEL_TELEGRAM_BOT,
@@ -163,6 +166,13 @@ def _mapa_ou_vazio(valor: Any) -> dict[str, Any]:
 
 
 # ---------- segredos ----------
+
+
+def _variavel_da_chave(provider: str, chave: str) -> str:
+    """Variável do .env para a chave do LLM; token OAuth da Anthropic vai para ANTHROPIC_TOKEN."""
+    if provider == "anthropic" and chave.startswith(PREFIXO_OAUTH_ANTHROPIC):
+        return VARIAVEL_OAUTH_ANTHROPIC
+    return VARIAVEL_DA_CHAVE[provider]
 
 
 def _ler_segredo(caminho: Path, formato: re.Pattern[str] = _SEGREDO) -> str | None:
@@ -380,17 +390,22 @@ def _aplicar_agente(agente: Agente, casa_home: Path, segredos: Path | None) -> t
     meta.update({"description": agente.descricao, "description_auto": False})
     atual = _env_atual(perfil / ".env")
     novos_env: dict[str, str] = {}
+    remover_chave: frozenset[str] = frozenset()
     if segredos is not None:
         chave = _ler_segredo(segredos / ARQ_CHAVE_LLM)
         token = _ler_segredo(segredos / DIR_TOKENS / agente.nome)
         if chave is not None:
-            novos_env[VARIAVEL_DA_CHAVE[agente.provider]] = chave
+            variavel = _variavel_da_chave(agente.provider, chave)
+            novos_env[variavel] = chave
+            # a outra variável da Anthropic sai: as duas juntas deixariam o Hermes escolher a errada
+            remover_chave = frozenset(VARIAVEIS_ANTHROPIC - {variavel}) if agente.provider == "anthropic" else frozenset()
         if token is not None:
             novos_env[VARIAVEL_DO_BROKER] = token
     telegram_ligado, vars_telegram, avisos = _decidir_telegram(agente, segredos, atual)
     novos_env.update(vars_telegram)
     # telegram não ligado: as duas variáveis saem do .env (sem elas o gateway não sobe o bot)
     remover = frozenset() if telegram_ligado else frozenset({VARIAVEL_TELEGRAM_BOT, VARIAVEL_TELEGRAM_DONO})
+    remover = remover | remover_chave
     ligadas = frozenset(p for p in agente.plataformas if p != "telegram" or telegram_ligado)
     config = _montar_config(existente, agente, ligadas)
     # 2) escrever

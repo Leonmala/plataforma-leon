@@ -23,7 +23,7 @@ def test_mkt_powerdente_foi_migrado_com_telegram() -> None:
     agente = {a.nome: a for a in planta.agentes}["mkt-powerdente"]
     assert agente.plataformas == ("telegram",)
     assert agente.memoria_ligada is True
-    assert agente.vault_ligado is False
+    assert agente.vault_ligado is True
     assert "broker" in agente.soul.lower()
     assert len(agente.fumaca) >= 3
 

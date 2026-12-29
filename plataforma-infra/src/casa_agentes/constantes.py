@@ -119,6 +119,11 @@ VARIAVEL_DA_CHAVE = {
     "openai-api": "OPENAI_API_KEY",
 }
 VARIAVEL_DO_BROKER = "BROKER_TOKEN"
+# Token OAuth da Anthropic (assinatura, prefixo sk-ant-oat): o Hermes lê de ANTHROPIC_TOKEN (agent/
+# anthropic_credentials.py), não de ANTHROPIC_API_KEY. É o caso da chave da Marina, que a casa reaproveita.
+PREFIXO_OAUTH_ANTHROPIC = "sk-ant-oat"
+VARIAVEL_OAUTH_ANTHROPIC = "ANTHROPIC_TOKEN"
+VARIAVEIS_ANTHROPIC = frozenset({"ANTHROPIC_API_KEY", VARIAVEL_OAUTH_ANTHROPIC})
 
 # Telegram (canal antes do chip; um bot por agente, só o Leon como usuário autorizado).
 VARIAVEL_TELEGRAM_BOT = "TELEGRAM_BOT_TOKEN"
