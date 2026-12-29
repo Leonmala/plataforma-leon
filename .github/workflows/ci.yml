@@ -54,9 +54,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/base"
           git archive "$BASE" plataforma-infra/portoes | tar -x -C "$RUNNER_TEMP/base"
-          MUDOU=$(git diff --name-only "$BASE" HEAD -- .github/ plataforma-infra/portoes/ || true)
+          MUDOU=$(git diff --name-only "$BASE" HEAD -- .github/ plataforma-infra/portoes/ plataforma-infra/src/casa_agentes/ || true)
           if [ -n "$MUDOU" ]; then
-            echo "::warning::este PR altera portões/CI; só valem depois do merge (revisão G10 + destaque no relatório):"
+            echo "::warning::este PR altera portões/CI/validador da casa; só valem depois do merge (revisão G10 + destaque no relatório):"
             echo "$MUDOU"
           fi
 
@@ -71,6 +71,22 @@ jobs:
 
       - name: Python 3.12
         run: uv python install 3.12
+
+      # O validador da casa é um portão: roda a versão do commit BASE (main) contra a planta do PR, como o
+      # regressao.sh. Quem muda perfis-operadores/ não consegue afrouxar o validador no mesmo PR; mudar
+      # plataforma-infra/src/casa_agentes/ é mudança de portão (aviso acima + revisão G10).
+      # Primeiro PR (a base ainda não tem o pacote): avisa e segue; a regressão completa roda o validador do PR.
+      - name: Validador da casa (versão do main)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          if ! git cat-file -e "$BASE:plataforma-infra/src/casa_agentes" 2>/dev/null; then
+            echo "::warning::a base não tem o validador da casa; pulado (só no PR que o introduz)"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/base-casa"
+          git archive "$BASE" plataforma-infra/src/casa_agentes | tar -x -C "$RUNNER_TEMP/base-casa"
+          PYTHONPATH="$RUNNER_TEMP/base-casa/plataforma-infra/src" uv run --no-project --quiet --python 3.12 --with pyyaml==6.0.2 python -m casa_agentes validar "$GITHUB_WORKSPACE"
 
       - name: Regressão completa (G3)
         run: |
