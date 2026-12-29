@@ -29,8 +29,7 @@ REDES = {
     "net-mcp": {"hermes-operadores", "broker"},
     "net-ingest": {"arquivador", "broker"},
     "net-ingest-midia": {"midia-worker", "broker"},
-    "net-interno": {"verificador", "broker"},
-    "net-aprov": {"mensageiro", "verificador"},
+    "net-aprov": {"broker", "verificador", "mensageiro"},
     "egress-broker": {"broker", "egress-proxy"},
     "egress-arquivador": {"arquivador", "egress-proxy"},
     "egress-midia-worker": {"midia-worker", "egress-proxy"},
@@ -54,7 +53,13 @@ REAIS = {
     "broker": {"pasta": "plataforma-broker", "uid": "10001"},
     "arquivador": {"pasta": "wa-dispositivos", "uid": "10003"},
 }
-PLACEHOLDERS = SERVICOS - set(REAIS) - {"egress-proxy"}
+# envio (JID): verificador = imagem do broker; mensageiro = imagem do arquivador; ambos com `command:`
+ENVIO = {
+    "verificador": {"pasta": "plataforma-broker", "uid": "10002"},
+    "mensageiro": {"pasta": "wa-dispositivos", "uid": "10005"},
+}
+COM_BUILD = {**REAIS, **ENVIO}
+PLACEHOLDERS = SERVICOS - set(COM_BUILD) - {"egress-proxy"}
 
 
 @pytest.fixture(scope="module")
@@ -96,7 +101,7 @@ def test_redes_exatamente_por_par(compose: dict[str, Any], servicos: dict[str, d
     assert membros == REDES
     assert set(compose["networks"]) == set(REDES)
     for rede, quem in membros.items():
-        assert len(quem) <= 2, rede
+        assert len(quem) <= (3 if rede == "net-aprov" else 2), rede
 
 
 def test_so_a_rede_saida_tem_internet(compose: dict[str, Any]) -> None:
@@ -157,7 +162,7 @@ def test_sem_portas_publicadas(servicos: dict[str, dict[str, Any]]) -> None:
 def test_imagens_fixadas_por_digest(servicos: dict[str, dict[str, Any]]) -> None:
     """Imagem de terceiros: tag + digest. Serviço com build: sem `image` (a base é fixada no Dockerfile)."""
     for nome, s in servicos.items():
-        if nome in REAIS:
+        if nome in COM_BUILD:
             assert "image" not in s, nome
             assert s.get("build"), nome
         else:
@@ -367,7 +372,7 @@ def test_subredes_fixas_nao_colidem(compose: dict[str, Any]) -> None:
         for nome, r in compose["networks"].items()
         if r.get("ipam")
     }
-    assert {"net-mcp", "net-ingest"} <= set(subs)
+    assert {"net-mcp", "net-ingest", "net-aprov"} <= set(subs)
     todas = list(subs.values())
     for i, a in enumerate(todas):
         for b in todas[i + 1 :]:
@@ -400,7 +405,7 @@ def test_so_o_broker_fala_com_a_net_mcp_e_a_net_ingest(servicos: dict[str, dict[
 def test_numeros_vem_do_env_do_host_nunca_literais(servicos: dict[str, dict[str, Any]]) -> None:
     assert _env(servicos, "broker")["DONO_NUMERO"] == "${DONO_NUMERO:-}"
     assert _env(servicos, "arquivador")["PAREAR_NUMERO"] == "${PAREAR_NUMERO:-}"
-    for nome in REAIS:
+    for nome in COM_BUILD:
         for chave, valor in _env(servicos, nome).items():
             assert not re.search(r"\d{10,}", valor), f"{nome}.{chave}: número literal no compose"
             assert not re.search(r"(?i)token|senha|secret", chave) or chave.endswith("_FILE"), (nome, chave)
@@ -415,7 +420,7 @@ def test_env_do_host_esta_no_gitignore() -> None:
 def test_arquivador_espera_o_proxy_e_nao_publica_nada(servicos: dict[str, dict[str, Any]]) -> None:
     dep = servicos["arquivador"]["depends_on"]
     assert dep["egress-proxy"]["condition"] == "service_healthy"
-    for nome in REAIS:
+    for nome in COM_BUILD:
         assert "ports" not in servicos[nome] and "expose" not in servicos[nome], nome
 
 
@@ -428,14 +433,14 @@ def test_healthcheck_do_broker_sem_curl_e_do_arquivador_sem_shell(
     assert "curl" not in " ".join(broker)
     arquivador = servicos["arquivador"]["healthcheck"]["test"]
     assert arquivador[:2] == ["CMD", "node"]
-    for nome in REAIS:
+    for nome in COM_BUILD:
         hc = servicos[nome]["healthcheck"]
         assert hc.get("start_period"), nome
         assert "$" not in " ".join(hc["test"]), "o compose interpolaria o $"
 
 
 def test_pids_limit_dos_reais_continua_baixo(servicos: dict[str, dict[str, Any]]) -> None:
-    for nome in REAIS:
+    for nome in COM_BUILD:
         assert 0 < servicos[nome]["pids_limit"] <= 128, nome
 
 
@@ -454,3 +459,112 @@ def test_proxy_cobre_os_hosts_do_websocket_do_whatsapp(squid: list[str], host: s
     assert any(_dominio_cobre(d, host) for d in dominios), host
     assert not any(_dominio_cobre(d, "example.com") for d in dominios)
     assert not any(_dominio_cobre(d, "raw.githubusercontent.com") for d in dominios)
+
+
+# --- envio com aprovação pelo JID (net-aprov: broker .2, verificador .3, mensageiro .4)
+IPS_APROV = {"broker": "10.231.12.2", "verificador": "10.231.12.3", "mensageiro": "10.231.12.4"}
+PORTAS_APROV = {"broker": "8702", "verificador": "8800", "mensageiro": "8801"}
+
+
+def test_net_aprov_interna_com_subrede_e_ips_fixos(
+    compose: dict[str, Any], servicos: dict[str, dict[str, Any]]
+) -> None:
+    rede = compose["networks"]["net-aprov"]
+    assert rede["internal"] is True
+    assert rede["ipam"]["config"] == [{"subnet": "10.231.12.0/24"}]
+    assert "net-interno" not in compose["networks"]
+    for nome, ip in IPS_APROV.items():
+        assert _ip_na_rede(servicos, nome, "net-aprov") == ip, nome
+
+
+def test_interno_do_broker_escuta_so_no_ip_da_net_aprov(servicos: dict[str, dict[str, Any]]) -> None:
+    env = _env(servicos, "broker")
+    assert (env["INTERNO_HOST"], env["INTERNO_PORT"]) == (IPS_APROV["broker"], PORTAS_APROV["broker"])
+    outros = {env["MCP_HOST"], env["INGEST_HOST"], "0.0.0.0", "::", ""}  # noqa: S104
+    assert env["INTERNO_HOST"] not in outros
+    assert "net-aprov" in redes_do(servicos["broker"])
+
+
+def test_verificador_mesma_imagem_do_broker_sem_internet(servicos: dict[str, dict[str, Any]]) -> None:
+    v, b = servicos["verificador"], servicos["broker"]
+    assert v["build"] == b["build"], "mesma imagem do broker"
+    assert v["command"] == ["python", "-m", "plataforma_broker.verificador", "serve"]
+    assert redes_do(v) == {"net-aprov"}, "sem egress: só a net-aprov"
+    env = _env(servicos, "verificador")
+    assert not {"HTTPS_PROXY", "https_proxy", "HTTP_PROXY"} & set(env)
+    assert [x["source"] for x in v["volumes"] if x["type"] == "volume"] == ["verificador-dados"]
+    assert (env["VERIFICADOR_HOST"], env["VERIFICADOR_PORT"]) == (IPS_APROV["verificador"], "8800")
+    assert env["BROKER_URL"] == f"http://{IPS_APROV['broker']}:{PORTAS_APROV['broker']}"
+    assert env["MENSAGEIRO_URL"] == f"http://{IPS_APROV['mensageiro']}:{PORTAS_APROV['mensageiro']}"
+    assert v["user"] == "10002:10002" and v["read_only"] is True and v["cap_drop"] == ["ALL"]
+    assert "profiles" not in v
+
+
+def test_verificador_recebe_dados_do_env_do_host(servicos: dict[str, dict[str, Any]]) -> None:
+    env = _env(servicos, "verificador")
+    assert env["GRUPO_APROVACOES"] == "${GRUPO_APROVACOES:-}"
+    assert env["LEON_NUMERO"] == "${DONO_NUMERO:-}"
+    assert env["LEON_LID"] == "${LEON_LID:-}" and env["CHIP_JIDS"] == "${CHIP_JIDS:-}"
+
+
+def test_mensageiro_so_sobe_com_o_profile_chip(servicos: dict[str, dict[str, Any]]) -> None:
+    m = servicos["mensageiro"]
+    assert m["profiles"] == ["chip"]
+    assert [n for n, s in servicos.items() if s.get("profiles")] == ["mensageiro"]
+    assert m["command"] == ["node", "dist/mensageiro/main.js"]
+    assert m["build"]["context"] == servicos["arquivador"]["build"]["context"], "imagem do wa-dispositivos"
+    assert redes_do(m) == {"net-aprov", "egress-mensageiro"}
+    assert [x["source"] for x in m["volumes"] if x["type"] == "volume"] == ["mensageiro-sessao"]
+    assert m["depends_on"]["egress-proxy"]["condition"] == "service_healthy"
+    assert m["user"] == "10005:10005" and m["read_only"] is True and m["cap_drop"] == ["ALL"]
+
+
+def test_mensageiro_escuta_no_ip_da_net_aprov_e_fala_direto_com_o_verificador(
+    servicos: dict[str, dict[str, Any]],
+) -> None:
+    env = _env(servicos, "mensageiro")
+    assert (env["ESCUTA"], env["PORTA"]) == (IPS_APROV["mensageiro"], "8801")
+    assert env["VERIFICADOR_URL"] == f"http://{IPS_APROV['verificador']}:{PORTAS_APROV['verificador']}"
+    assert env["HTTPS_PROXY"] == PROXY_URL
+    assert IPS_APROV["verificador"] in env["NO_PROXY"].split(","), "o verificador é falado direto"
+    assert env["PAREAR_NUMERO"] == "${CHIP_NUMERO:-}" and env["GRUPO_APROVACOES"] == "${GRUPO_APROVACOES:-}"
+    teste = servicos["mensageiro"]["healthcheck"]["test"]
+    assert teste[:2] == ["CMD", "node"] and "/saude" in teste[-1]
+    # o broker e o verificador chamam o mensageiro pelo mesmo endereço
+    assert _env(servicos, "broker")["MENSAGEIRO_URL"] == _env(servicos, "verificador")["MENSAGEIRO_URL"]
+    assert _env(servicos, "broker")["MENSAGEIRO_URL"] == f"http://{IPS_APROV['mensageiro']}:8801"
+
+
+# Tabela dos tokens (4, todos diferentes): quem GERA/LÊ em cada volume. Só caminhos de arquivo, nunca o valor.
+TOKENS = {
+    "T_INTERNO": {  # verificador -> broker /interno
+        "broker": ("INTERNO_TOKEN_FILE", "/dados/interno-token"),
+        "verificador": ("VERIFICADOR_BROKER_TOKEN_FILE", "/dados/broker-token"),
+    },
+    "T_BROKER_MSG": {  # broker -> mensageiro /enviar
+        "broker": ("MENSAGEIRO_TOKEN_FILE", "/dados/mensageiro-token"),
+        "mensageiro": ("BROKER_TOKEN_FILE", "/dados/broker-token"),
+    },
+    "T_POSTAR": {  # verificador -> mensageiro /postar
+        "verificador": ("VERIFICADOR_POSTAR_TOKEN_FILE", "/dados/postar-token"),
+        "mensageiro": ("VERIFICADOR_TOKEN_FILE", "/dados/postar-token"),
+    },
+    "T_EVENTOS": {  # mensageiro -> verificador /eventos e /heartbeat
+        "mensageiro": ("MENSAGEIRO_TOKEN_FILE", "/dados/eventos-token"),
+        "verificador": ("MENSAGEIRO_EVENTOS_TOKEN_FILE", "/dados/eventos-token"),
+    },
+}
+
+
+def test_tabela_de_tokens_so_em_arquivos_no_volume_de_cada_servico(
+    servicos: dict[str, dict[str, Any]],
+) -> None:
+    assert len(TOKENS) == 4
+    for papel, usos in TOKENS.items():
+        assert len(usos) == 2, papel
+        for servico, (variavel, caminho) in usos.items():
+            assert _env(servicos, servico)[variavel] == caminho, (papel, servico)
+    # cada serviço enxerga um arquivo por papel; nunca dois papéis no mesmo caminho dentro do mesmo serviço
+    for servico in ("broker", "verificador", "mensageiro"):
+        caminhos = [uso[servico][1] for uso in TOKENS.values() if servico in uso]
+        assert len(caminhos) == len(set(caminhos)), servico

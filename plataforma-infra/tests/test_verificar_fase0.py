@@ -45,8 +45,11 @@ PERMITIDOS = {
 ACEITES = ["A0.4", "A0.5", "A0.6", "A0.6b", "A0.7", "A0.8", "A0.9"]
 REAIS = [
     "broker",
+    "verificador",
     "arquivador",
+    "mensageiro",
 ]  # imagens reais: sem curl/nc, sondadas por container descartável na rede deles
+PORTA_REAL = {"verificador": 8800, "mensageiro": 8801}  # só no IP da net-aprov
 PLACEHOLDERS = [s for s in VAZIOS if s not in REAIS]
 IMAGEM_CURL = "curlimages/curl:8.24.0@sha256:" + "a" * 64
 
@@ -88,7 +91,11 @@ class Mundo:
     escutas_sobem: bool = True
     broker_ouve: bool = True  # o broker real escuta sozinho
     ouvintes_broker: dict[str, set[int]] = field(
-        default_factory=lambda: {"net-mcp": {8700}, "net-ingest": {8701}}  # cada porta SÓ no IP da rede dela
+        default_factory=lambda: {
+            "net-mcp": {8700},
+            "net-ingest": {8701},
+            "net-aprov": {8702},
+        }  # cada porta SÓ no IP da rede dela
     )
     ouvindo: set[str] = field(default_factory=set)
     alcances_extra: set[tuple[str, str]] = field(default_factory=set)
@@ -100,6 +107,7 @@ class Mundo:
     health_starting: int = 0
     health_sempre_starting: bool = False
     redes_ids: dict[str, str] = field(default_factory=dict)
+    ausentes: set[str] = field(default_factory=set)  # serviços fora do projeto (mensageiro: profile chip)
     subredes: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -265,6 +273,8 @@ class FakeHost:
             return self.m.broker_ouve and any(
                 porta in ouvintes.get(r.removeprefix("plataforma_"), set()) for r in validas
             )
+        if alvo in PORTA_REAL:  # verificador e mensageiro: a porta própria, só para quem está na net-aprov
+            return porta == PORTA_REAL[alvo] and "plataforma_net-aprov" in validas
         if alvo in REAIS:
             return False  # o arquivador não escuta porta nenhuma
         return porta == 8700 and alvo in self.m.ouvindo
@@ -319,7 +329,7 @@ class FakeHost:
             return Resultado(0, "")
         if resto[:2] == ["ps", "-a"] and "--format" in resto:
             assert resto[-1] == "{{.Service}} {{.Name}}", resto
-            return Resultado(0, "".join(f"{s} {nome_container(s)}\n" for s in TODOS))
+            return Resultado(0, "".join(f"{s} {nome_container(s)}\n" for s in self._presentes()))
         if resto[:2] == ["ps", "-a"]:
             return Resultado(0, "NAME IMAGE STATUS\n")
         if resto[0] == "logs":
@@ -329,11 +339,15 @@ class FakeHost:
             return Resultado(0, "")
         raise AssertionError(f"compose não previsto: {resto}")
 
+    def _presentes(self) -> list[str]:
+        """Serviços que existem no projeto: sem chip, o mensageiro (profile chip) não sobe."""
+        return [s for s in TODOS if s not in self.m.ausentes]
+
     def _ps(self, cmd: list[str]) -> Resultado:
         assert cmd[2:] == ["--format", cmd[-1]] or cmd[2:4] == ["-a", "--format"], cmd
         com_status = "-a" in cmd
         linhas = []
-        for svc in TODOS:
+        for svc in self._presentes():
             n = nome_container(svc)
             linhas.append(f"{n}\tUp 1 minute\tplataforma" if com_status else f"{n}\tplataforma")
         for n, f in self.m.fora.items():
@@ -511,6 +525,22 @@ def mundo() -> Mundo:
 
 
 # --- caminho feliz ---------------------------------------------------------------------------------
+def test_sem_chip_o_mensageiro_e_opcional_e_o_resto_passa(mundo: Mundo, tmp_path: Path) -> None:
+    mundo.ausentes = {"mensageiro"}
+    rc, texto, host = executar(mundo, tmp_path)
+    assert rc == 0, texto
+    assert "mensageiro não está no projeto (profile chip)" in texto
+    assert not chamou(host, nome_container("mensageiro"))
+    assert not any(ln.split(" ", 2)[2].startswith("mensageiro") for ln in linhas_de(texto, "[A0."))
+    assert all(v in ("VERIFICADO", "PARCIAL") for v in resumo(texto).values()), texto
+
+
+def test_servico_obrigatorio_ausente_continua_abortando(mundo: Mundo, tmp_path: Path) -> None:
+    mundo.ausentes = {"mensageiro", "verificador"}
+    rc, texto, _ = executar(mundo, tmp_path)
+    assert rc != 0 and "serviços ausentes no compose ps: ['verificador']" in texto
+
+
 def test_tudo_certo_sem_reiniciar_docker(mundo: Mundo, tmp_path: Path) -> None:
     rc, texto, host = executar(mundo, tmp_path)
     assert rc == 0, texto
@@ -857,12 +887,13 @@ def test_a06_dominio_permitido_que_nao_passa_falha(mundo: Mundo, tmp_path: Path)
 def test_a06_comandos_da_tabela_e_info_do_websocket(mundo: Mundo, tmp_path: Path) -> None:
     _, texto, host = executar(mundo, tmp_path)
     base = ["-sS", "--connect-timeout", "5", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}"]
-    # broker (real): sonda na rede dele; verificador (placeholder): exec direto
+    # broker e verificador (reais): sonda na rede deles; midia-worker (placeholder): exec direto
     assert sidecar("broker", *base, "https://oauth2.googleapis.com") in host.cmds
     assert sidecar("broker", *base, "-x", "http://egress-proxy:3128", "http://example.com") in host.cmds
     assert sidecar("broker", *base, "--noproxy", "*", "https://1.1.1.1") in host.cmds
-    verificador = ["docker", "exec", nome_container("verificador"), "curl"]
-    assert [*verificador, *base, "-x", "http://egress-proxy:3128", "https://example.com"] in host.cmds
+    assert sidecar("verificador", *base, "-x", "http://egress-proxy:3128", "https://example.com") in host.cmds
+    midia = ["docker", "exec", nome_container("midia-worker"), "curl"]
+    assert [*midia, *base, "--noproxy", "*", "https://1.1.1.1"] in host.cmds
     wss = sidecar(
         "arquivador", "-sS", "-x", "http://egress-proxy:3128", "--max-time", "10", "-o", "/dev/null",
         "-w", "%{http_code}", "wss://web.whatsapp.com/ws/chat",
