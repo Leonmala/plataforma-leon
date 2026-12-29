@@ -2,18 +2,15 @@
 # Copiada para /dados/politicas/ do broker por deploy/wa-mvp.sh, deploy/envio.sh e deploy/google-autorizar.sh; o
 # broker lê na partida (inválida -> o serviço não sobe). Nega por padrão.
 agente: mkt-powerdente
-# wa_enviar, mail_enviar e minhas_pendentes: o agente só PEDE o envio (vira pendente); quem executa é o broker,
-# depois que o Leon aprovar no grupo de aprovações (JID dele, citando a prévia atual). Ver DECISAO-LEON 2026-12-28.
-ferramentas: [wa_conversas, wa_search, wa_thread, mail_search, mail_thread, wa_enviar, mail_enviar, minhas_pendentes]
+# SÓ LEITURA até o chip dos agentes chegar: sem chip não há verificador nem grupo de aprovações, e uma pendente
+# criada agora ficaria sem ninguém para aprovar. Para ligar o envio (com o chip): acrescentar wa_enviar, mail_enviar
+# e minhas_pendentes em `ferramentas` e o bloco `escrita: {whatsapp: true, email: true}` (DECISAO-LEON 2026-12-28).
+ferramentas: [wa_conversas, wa_search, wa_thread, mail_search, mail_thread]
 whatsapp:
   conversas: []                                  # JIDs exatos
   grupos_com_privados: []                        # JID de grupo: o grupo + privados com cada membro ATUAL
   grupos_com_privados_por_nome: ["Power Communication"]  # idem por nome; nome ambíguo (2+ grupos) -> nega e audita
 gmail:
   # E-mails trocados (ida e volta: From, To ou Cc) com estes domínios EXATOS (subdomínio não vale). Sem curingas.
-  # Vale também para os destinatários de mail_enviar. PROVISÓRIO até o Leon confirmar os domínios definitivos.
-  dominios: ["powerdent.com.br", "auaha.com.br"]
-escrita:
-  # Liga o envio. Cada ferramenta de escrita exige a chave correspondente (senão a política é inválida).
-  whatsapp: true
-  email: true
+  # Powerdente = pdhb.com.br (Grupo PDHB), Auaha = auaha.com.br: confirmados pelo Leon em 2026-12-29.
+  dominios: ["pdhb.com.br", "auaha.com.br"]

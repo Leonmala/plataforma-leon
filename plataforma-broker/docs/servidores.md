@@ -31,7 +31,7 @@ whatsapp:
   grupos_com_privados: []
   grupos_com_privados_por_nome: ["Power Communication"]
 gmail:
-  dominios: ["powerdent.com.br", "auaha.com.br"]   # PROVISÓRIO; domínio exato, sem subdomínio nem curinga
+  dominios: ["pdhb.com.br", "auaha.com.br"]   # domínio exato, sem subdomínio nem curinga
 ```
 
 Chaves desconhecidas, ferramentas fora de `wa_conversas|wa_search|wa_thread|mail_search|mail_thread` e chaves

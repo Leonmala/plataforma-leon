@@ -251,7 +251,7 @@ def test_recopia_a_politica_sobe_broker_e_mostra_a_url_nessa_ordem(amb: Ambiente
     assert r.returncode == 0, saida(r)
     politica = amb.volume() / "politicas" / "mkt-powerdente.yaml"
     assert politica.read_text() == (INFRA / "deploy" / "politicas" / "mkt-powerdente.yaml").read_text()
-    assert "mail_search" in politica.read_text() and "powerdent.com.br" in politica.read_text()
+    assert "mail_search" in politica.read_text() and "pdhb.com.br" in politica.read_text()
     i_cliente = amb.indice("docker run")
     i_politica = amb.indice("docker run", i_cliente)
     i_up = amb.indice("--build --force-recreate --wait", i_politica)
