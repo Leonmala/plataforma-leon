@@ -171,7 +171,9 @@ def test_politica_real_do_mkt_powerdente_e_so_leitura_ate_o_chip() -> None:
     real = Path(__file__).resolve().parents[2] / "plataforma-infra" / "deploy" / "politicas"
     p = carregar_politicas(real)["mkt-powerdente"]
     leitura = {"wa_conversas", "wa_search", "wa_thread", "mail_search", "mail_thread"}
-    assert set(p.ferramentas) == leitura
+    vault = {"vault_listar", "vault_ler", "vault_buscar", "vault_escrever"}
+    assert set(p.ferramentas) == leitura | vault  # o vault é interno do agente: não envia nada para fora
+    assert p.vault_escrita is True and p.vault_limite_mb == 50
     assert p.escrita_whatsapp is False and p.escrita_email is False
     assert p.gmail_dominios == ("pdhb.com.br", "auaha.com.br")
     assert p.grupos_com_privados_por_nome == ("Power Communication",)

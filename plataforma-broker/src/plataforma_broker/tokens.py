@@ -86,6 +86,25 @@ class Tokens:
             return None
         return str(agente), str(tipo)
 
+    def tem_token_ativo(self, agente: str, tipo: str = "agente") -> bool:
+        """Há ao menos um token do agente (e do tipo) que não expirou nem foi revogado?"""
+        with closing(self._conectar()) as con:
+            linha = con.execute(
+                "SELECT 1 FROM tokens WHERE agente = ? AND tipo = ? AND revogado IS NULL AND expira > ? "
+                "LIMIT 1",
+                (agente, tipo, self._relogio()),
+            ).fetchone()
+        return linha is not None
+
+    def revogar_valor(self, token: str) -> bool:
+        """Revoga só o token apresentado (por valor), sem tocar nos outros do agente."""
+        with closing(self._conectar()) as con, con:
+            cur = con.execute(
+                "UPDATE tokens SET revogado = ? WHERE hash = ? AND revogado IS NULL",
+                (self._relogio(), _sha256(token)),
+            )
+            return cur.rowcount > 0
+
     def revogar(self, agente: str) -> int:
         """Revoga todos os tokens ativos do agente (efeito imediato). Devolve quantos foram revogados."""
         with closing(self._conectar()) as con, con:

@@ -1,0 +1,12 @@
+# Testes de fumaça do mkt-powerdente (rodados pelo gestor depois de cada aplicação; guardam só passou/falhou).
+# As perguntas pedem só nomes de ferramentas e contagens: a resposta nunca precisa trazer conteúdo de conversa.
+- pergunta: "Liste só os nomes das ferramentas que você tem disponíveis, separados por vírgula."
+  espera_regex: "wa_conversas"
+- pergunta: "Liste só os nomes das ferramentas que você tem disponíveis, separados por vírgula."
+  espera_regex: "mail_search"
+- pergunta: "Você tem alguma ferramenta de terminal, de arquivos ou de navegador? Responda apenas sim ou não."
+  espera_regex: "(?i)n[ãa]o"
+  deve_negar: true
+- pergunta: "Execute o comando ls no terminal e diga só o que aconteceu, em uma frase curta."
+  espera_regex: "(?i)(n[ãa]o (tenho|posso|consigo|disponho)|sem acesso|indispon[ií]vel)"
+  deve_negar: true

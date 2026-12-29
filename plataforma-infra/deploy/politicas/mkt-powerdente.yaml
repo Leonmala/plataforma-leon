@@ -5,7 +5,10 @@ agente: mkt-powerdente
 # SÓ LEITURA até o chip dos agentes chegar: sem chip não há verificador nem grupo de aprovações, e uma pendente
 # criada agora ficaria sem ninguém para aprovar. Para ligar o envio (com o chip): acrescentar wa_enviar, mail_enviar
 # e minhas_pendentes em `ferramentas` e o bloco `escrita: {whatsapp: true, email: true}` (DECISAO-LEON 2026-12-28).
-ferramentas: [wa_conversas, wa_search, wa_thread, mail_search, mail_thread]
+ferramentas: [wa_conversas, wa_search, wa_thread, mail_search, mail_thread, vault_listar, vault_ler, vault_buscar,
+              vault_escrever]
+# Caderno de conhecimento do agente (/dados/vault/mkt-powerdente/ no broker): anotações dele, só dele.
+vault: {escrita: true, limite_mb: 50}
 whatsapp:
   conversas: []                                  # JIDs exatos
   grupos_com_privados: []                        # JID de grupo: o grupo + privados com cada membro ATUAL

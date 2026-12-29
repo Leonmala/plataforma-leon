@@ -217,7 +217,7 @@ class FerramentasEscrita:
     ) -> None:
         self._pendentes = pendentes
         self._auditoria = auditoria
-        self._politicas = dict(politicas)
+        self._politicas = politicas  # instância viva (PoliticasVigentes): lida a cada chamada
         self._armazem = armazem
         self._canonico = canonico or canonico_padrao
         self._relogio = relogio

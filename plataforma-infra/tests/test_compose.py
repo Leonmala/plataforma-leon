@@ -22,19 +22,22 @@ SERVICOS = {
     "midia-worker",
     "mensageiro",
     "hermes-operadores",
+    "casa-gestor",
     "egress-proxy",
 }
 
 REDES = {
-    "net-mcp": {"hermes-operadores", "broker"},
+    "net-mcp": {"hermes-operadores", "broker", "casa-gestor"},
     "net-ingest": {"arquivador", "broker"},
     "net-ingest-midia": {"midia-worker", "broker"},
     "net-aprov": {"broker", "verificador", "mensageiro"},
+    "net-casa": {"broker", "casa-gestor"},
     "egress-broker": {"broker", "egress-proxy"},
     "egress-arquivador": {"arquivador", "egress-proxy"},
     "egress-midia-worker": {"midia-worker", "egress-proxy"},
     "egress-mensageiro": {"mensageiro", "egress-proxy"},
     "egress-hermes-operadores": {"hermes-operadores", "egress-proxy"},
+    "egress-casa-gestor": {"casa-gestor", "egress-proxy"},
     "saida": {"egress-proxy"},
 }
 
@@ -44,7 +47,13 @@ EGRESS = {
     "arquivador": WHATSAPP,
     "midia-worker": WHATSAPP,
     "mensageiro": WHATSAPP,
-    "hermes-operadores": {"api.anthropic.com", "api.deepseek.com", "generativelanguage.googleapis.com"},
+    "hermes-operadores": {
+        "api.anthropic.com",
+        "api.deepseek.com",
+        "generativelanguage.googleapis.com",
+        "api.telegram.org",
+    },
+    "casa-gestor": {"github.com"},
 }
 
 PROXY_URL = "http://egress-proxy:3128"
@@ -59,7 +68,9 @@ ENVIO = {
     "mensageiro": {"pasta": "wa-dispositivos", "uid": "10005"},
 }
 COM_BUILD = {**REAIS, **ENVIO}
-PLACEHOLDERS = SERVICOS - set(COM_BUILD) - {"egress-proxy"}
+# a casa dos agentes: DOIS serviços da mesma imagem (casa/Dockerfile), mesmo uid (dividem o casa-hermes)
+CASA = {"hermes-operadores": "gateway", "casa-gestor": "gestor"}
+PLACEHOLDERS = SERVICOS - set(COM_BUILD) - set(CASA) - {"egress-proxy"}
 
 
 @pytest.fixture(scope="module")
@@ -101,7 +112,7 @@ def test_redes_exatamente_por_par(compose: dict[str, Any], servicos: dict[str, d
     assert membros == REDES
     assert set(compose["networks"]) == set(REDES)
     for rede, quem in membros.items():
-        assert len(quem) <= (3 if rede == "net-aprov" else 2), rede
+        assert len(quem) <= (3 if rede in ("net-aprov", "net-mcp") else 2), rede
 
 
 def test_so_a_rede_saida_tem_internet(compose: dict[str, Any]) -> None:
@@ -132,26 +143,34 @@ def test_endurecimento(servicos: dict[str, dict[str, Any]]) -> None:
 
 
 def test_uid_proprio_por_servico(servicos: dict[str, dict[str, Any]]) -> None:
-    uids = []
+    """Um uid por serviço. Exceção única: os dois da casa dividem o volume casa-hermes (mesmo uid)."""
+    uids: dict[str, str] = {}
     for nome, s in servicos.items():
         user = str(s.get("user", ""))
         m = re.fullmatch(r"(\d+):(\d+)", user)
         assert m, f"{nome}: user numérico uid:gid"
         assert int(m.group(1)) >= 1000, nome
-        uids.append(m.group(1))
-    assert len(uids) == len(set(uids))
+        assert m.group(1) == m.group(2), nome
+        uids.setdefault(m.group(1), nome)
+        if m.group(1) in uids and uids[m.group(1)] != nome:
+            assert {uids[m.group(1)], nome} == set(CASA), f"uid {m.group(1)} repetido: {nome}"
+    assert [n for n, s in servicos.items() if str(s["user"]).startswith("10006:")] == list(CASA)
 
 
 def test_volume_nomeado_e_exclusivo(compose: dict[str, Any], servicos: dict[str, dict[str, Any]]) -> None:
-    dono: dict[str, str] = {}
+    """Cada volume tem um só dono. Exceção: casa-hermes é da casa e do gestor que a aplica."""
+    donos: dict[str, set[str]] = {}
     for nome, s in servicos.items():
         for v in s.get("volumes", []):
             assert isinstance(v, dict), f"{nome}: volume na forma longa"
             assert v.get("type") in ("volume", "tmpfs"), f"{nome}: sem bind do host"
             if v["type"] == "volume":
-                assert v["source"] not in dono, f"volume {v['source']} em {dono.get(v['source'])} e {nome}"
-                dono[v["source"]] = nome
-    assert set(dono) == set(compose.get("volumes", {}))
+                donos.setdefault(v["source"], set()).add(nome)
+    assert set(donos) == set(compose.get("volumes", {}))
+    for volume, quem in donos.items():
+        esperado = set(CASA) if volume == "casa-hermes" else None
+        assert len(quem) == 1 or quem == esperado, f"volume {volume} em {sorted(quem)}"
+    assert donos["casa-gestor"] == {"casa-gestor"}, "tokens admin/status e chaves: só o gestor monta"
 
 
 def test_sem_portas_publicadas(servicos: dict[str, dict[str, Any]]) -> None:
@@ -162,7 +181,7 @@ def test_sem_portas_publicadas(servicos: dict[str, dict[str, Any]]) -> None:
 def test_imagens_fixadas_por_digest(servicos: dict[str, dict[str, Any]]) -> None:
     """Imagem de terceiros: tag + digest. Serviço com build: sem `image` (a base é fixada no Dockerfile)."""
     for nome, s in servicos.items():
-        if nome in COM_BUILD:
+        if nome in COM_BUILD or nome in CASA:
             assert "image" not in s, nome
             assert s.get("build"), nome
         else:
@@ -310,6 +329,16 @@ def test_servico_real_tem_build_user_e_dockerfile(servicos: dict[str, dict[str, 
 
 
 @pytest.mark.parametrize("nome", sorted(REAIS))
+def test_dockerfile_normaliza_permissoes_do_codigo(nome: str) -> None:
+    # O COPY leva o modo dos arquivos do clone; um git pull com umask 077 deixou o código 0600 e o broker (uid
+    # 10001) não conseguiu lê-lo (pedido 007). A etapa final deixa o código legível e sem escrita alheia.
+    texto = _dockerfile(nome)
+    final = texto[texto.rindex("\nFROM ") :]
+    antes_do_user = final[: final.rindex("\nUSER ")]
+    assert "chmod -R a+rX,go-w /app" in antes_do_user
+
+
+@pytest.mark.parametrize("nome", sorted(REAIS))
 def test_dockerfile_base_fixada_usuario_e_comando(nome: str) -> None:
     texto = _dockerfile(nome)
     uid = REAIS[nome]["uid"]
@@ -372,7 +401,7 @@ def test_subredes_fixas_nao_colidem(compose: dict[str, Any]) -> None:
         for nome, r in compose["networks"].items()
         if r.get("ipam")
     }
-    assert {"net-mcp", "net-ingest", "net-aprov"} <= set(subs)
+    assert {"net-mcp", "net-ingest", "net-aprov", "net-casa", "egress-casa-gestor"} <= set(subs)
     todas = list(subs.values())
     for i, a in enumerate(todas):
         for b in todas[i + 1 :]:
@@ -392,12 +421,12 @@ def test_arquivador_fala_com_o_broker_so_pela_ingest(servicos: dict[str, dict[st
 
 
 def test_so_o_broker_fala_com_a_net_mcp_e_a_net_ingest(servicos: dict[str, dict[str, Any]]) -> None:
-    """hermes-operadores (e qualquer serviço futuro) não alcança a ingest: ela só tem arquivador e broker."""
+    """Na net-mcp: broker, hermes-operadores e o status do gestor. A ingest só tem arquivador e broker."""
     for nome, s in servicos.items():
         redes = redes_do(s)
         if nome not in ("arquivador", "broker"):
             assert "net-ingest" not in redes, nome
-        if nome not in ("hermes-operadores", "broker"):
+        if nome not in ("hermes-operadores", "broker", "casa-gestor"):
             assert "net-mcp" not in redes, nome
     assert {n for n, s in servicos.items() if "net-ingest" in redes_do(s)} == {"arquivador", "broker"}
 
@@ -568,3 +597,105 @@ def test_tabela_de_tokens_so_em_arquivos_no_volume_de_cada_servico(
     for servico in ("broker", "verificador", "mensageiro"):
         caminhos = [uso[servico][1] for uso in TOKENS.values() if servico in uso]
         assert len(caminhos) == len(set(caminhos)), servico
+
+
+# --- a casa dos agentes (peça 3): hermes-operadores + casa-gestor, mesma imagem (casa/Dockerfile)
+IP_BROKER_CASA, IP_GESTOR_CASA, IP_GESTOR_MCP = "10.231.13.2", "10.231.13.3", "10.231.10.3"
+DOCKERFILE_CASA = COMPOSE.parent / "casa" / "Dockerfile"
+
+
+@pytest.mark.parametrize("nome", sorted(CASA))
+def test_casa_servico_build_comando_e_hardening(servicos: dict[str, dict[str, Any]], nome: str) -> None:
+    s = servicos[nome]
+    assert s["build"] == {"context": ".", "dockerfile": "casa/Dockerfile"}
+    assert s["command"] == [CASA[nome]]
+    assert s["user"] == "10006:10006" and s["init"] is True
+    assert s["read_only"] is True and s["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in s["security_opt"]
+    assert "ports" not in s and "expose" not in s and "profiles" not in s
+    assert 0 < s["pids_limit"] <= 256
+    assert s["depends_on"]["egress-proxy"]["condition"] == "service_healthy"
+    teste = s["healthcheck"]["test"]
+    assert teste[:2] == ["CMD", "python"] and teste[-2:] == ["saude", CASA[nome]]
+    assert "$" not in " ".join(teste) and s["healthcheck"].get("start_period")
+
+
+def test_casa_hermes_so_tem_o_broker_e_o_proxy(servicos: dict[str, dict[str, Any]]) -> None:
+    h = servicos["hermes-operadores"]
+    assert redes_do(h) == {"net-mcp", "egress-hermes-operadores"}
+    assert [v["source"] for v in h["volumes"] if v["type"] == "volume"] == ["casa-hermes"]
+    env = _env(servicos, "hermes-operadores")
+    assert env["HTTPS_PROXY"] == PROXY_URL and env["CASA_DIR"] == "/casa"
+    assert {"broker", "10.231.10.2"} <= set(env["NO_PROXY"].split(",")), "o broker é falado direto"
+    # o hermes-operadores NÃO enxerga o volume do gestor (token admin/status, chave do LLM, tokens do broker)
+    assert all(v.get("source") != "casa-gestor" for v in h["volumes"])
+    assert not {k for k in env if k.startswith(("BROKER_ADMIN", "CASA_STATUS", "CASA_SEGREDOS"))}
+
+
+def test_casa_gestor_redes_volumes_e_ips(servicos: dict[str, dict[str, Any]]) -> None:
+    g = servicos["casa-gestor"]
+    assert redes_do(g) == {"net-mcp", "net-casa", "egress-casa-gestor"}
+    assert _ip_na_rede(servicos, "casa-gestor", "net-mcp") == IP_GESTOR_MCP
+    assert _ip_na_rede(servicos, "casa-gestor", "net-casa") == IP_GESTOR_CASA
+    assert [(v["source"], v["target"]) for v in g["volumes"] if v["type"] == "volume"] == [
+        ("casa-hermes", "/casa"),
+        ("casa-gestor", "/dados"),
+    ]
+    assert "hermes-operadores" not in redes_do(g) and "egress-hermes-operadores" not in redes_do(g)
+
+
+def test_casa_gestor_status_so_no_ip_da_net_mcp_e_admin_so_na_net_casa(
+    servicos: dict[str, dict[str, Any]],
+) -> None:
+    env = _env(servicos, "casa-gestor")
+    assert (env["CASA_STATUS_HOST"], env["CASA_STATUS_PORT"]) == (IP_GESTOR_MCP, "8710")
+    assert env["BROKER_ADMIN_URL"] == f"http://{IP_BROKER_CASA}:8703"
+    assert env["CASA_STATUS_TOKEN_FILE"] == "/dados/segredos/status-token"  # noqa: S105 (caminho, não segredo)
+    assert env["BROKER_ADMIN_TOKEN_FILE"] == "/dados/segredos/admin-token"  # noqa: S105
+    assert IP_BROKER_CASA in env["NO_PROXY"].split(","), "o admin do broker é falado direto, nunca pelo proxy"
+    b = _env(servicos, "broker")
+    assert (b["ADMIN_HOST"], b["ADMIN_PORT"]) == (IP_BROKER_CASA, "8703")
+    assert b["ADMIN_TOKEN_FILE"] == "/dados/admin-token"  # noqa: S105
+    assert _ip_na_rede(servicos, "broker", "net-casa") == IP_BROKER_CASA
+    # o /admin só existe na net-casa: o IP dele não é o de nenhuma outra rede do broker
+    outros = {b["MCP_HOST"], b["INGEST_HOST"], b["INTERNO_HOST"], "0.0.0.0", "::", ""}  # noqa: S104
+    assert b["ADMIN_HOST"] not in outros
+
+
+def test_net_casa_interna_com_subrede_fixa(compose: dict[str, Any]) -> None:
+    assert compose["networks"]["net-casa"]["internal"] is True
+    assert compose["networks"]["net-casa"]["ipam"]["config"] == [{"subnet": "10.231.13.0/24"}]
+    assert compose["networks"]["egress-casa-gestor"]["ipam"]["config"] == [{"subnet": "10.231.6.0/24"}]
+
+
+def test_squid_github_so_para_o_gestor_e_telegram_so_para_a_casa(squid: list[str]) -> None:
+    a = acls(squid)
+    dominios = {servico: set(a[f"dst_{servico}"][1]) for servico in EGRESS}
+    assert "github.com" in dominios["casa-gestor"]
+    assert [s for s, d in dominios.items() if "api.telegram.org" in d] == ["hermes-operadores"]
+    assert [s for s, d in dominios.items() if any("github" in x for x in d)] == ["casa-gestor"]
+    # o gestor não tem LLM nem Telegram: só o repositório
+    assert dominios["casa-gestor"] == {"github.com"}
+
+
+def test_dockerfile_da_casa_base_por_digest_usuario_e_entrypoint() -> None:
+    texto = DOCKERFILE_CASA.read_text()
+    froms = re.findall(r"^FROM (\S+)", texto, re.MULTILINE)
+    assert len(froms) == 1 and re.fullmatch(r"nousresearch/hermes-agent@sha256:[0-9a-f]{64}", froms[0])
+    assert not re.search(r"^FROM .*:latest", texto, re.MULTILINE)
+    assert re.search(r"^USER 10006:10006$", texto, re.MULTILINE)
+    assert texto.rindex("\nUSER ") > texto.rindex("\nFROM "), "o USER final é o do 10006"
+    assert 'ENTRYPOINT ["python", "-m", "casa_agentes"]' in texto
+    assert "COPY src/casa_agentes /opt/casa/lib/casa_agentes" in texto
+    assert "curl" not in texto and "wget" not in texto and "ADD http" not in texto
+    assert "sudo" not in texto and "chmod 777" not in texto and "docker.sock" not in texto
+
+
+def test_dockerignore_da_casa_so_deixa_entrar_o_pacote_e_o_dockerfile() -> None:
+    linhas = [
+        ln.strip()
+        for ln in (COMPOSE.parent / ".dockerignore").read_text().splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
+    assert linhas[0] == "*"
+    assert {ln[1:] for ln in linhas if ln.startswith("!")} == {"casa/Dockerfile", "src/casa_agentes/"}

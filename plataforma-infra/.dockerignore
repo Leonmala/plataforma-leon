@@ -1,0 +1,6 @@
+# contexto de build mínimo da imagem da casa: só o Dockerfile e o pacote casa_agentes entram na imagem
+*
+!casa/Dockerfile
+!src/casa_agentes/
+**/__pycache__
+**/*.pyc
