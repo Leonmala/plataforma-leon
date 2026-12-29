@@ -264,8 +264,8 @@ def _montar_config(
         cfg["platforms"] = novas
     if agente is not None:
         cfg["model"] = {"provider": agente.provider, "default": agente.modelo}
+        # só o broker: um servidor MCP alheio no config ficaria a uma mudança do Hermes de virar ferramenta
         cfg["mcp_servers"] = {
-            **_mapa_ou_vazio(existente.get("mcp_servers")),
             "broker": {"url": URL_BROKER, "headers": {"Authorization": f"Bearer ${{{VARIAVEL_DO_BROKER}}}"}},
         }
         cfg["memory"] = {

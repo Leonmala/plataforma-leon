@@ -279,8 +279,9 @@ def test_chaves_alheias_do_config_sao_preservadas(raiz_valida: Path, tmp_path: P
     assert cfg["agent"]["max_turns"] == 5
     assert cfg["agent"]["disabled_toolsets"] == sorted(TOOLSETS_NUCLEO)
     assert cfg["memory"] == {"nudge": 3, "memory_enabled": True, "user_profile_enabled": False}
-    assert cfg["mcp_servers"]["outro"] == {"url": "http://outro/mcp"}
-    assert cfg["mcp_servers"]["broker"]["url"] == "http://broker:8700/mcp"
+    assert cfg["mcp_servers"] == {  # só o broker: servidor MCP alheio é removido (G10 #33, defesa em dobro)
+        "broker": {"url": "http://broker:8700/mcp", "headers": {"Authorization": "Bearer ${BROKER_TOKEN}"}}
+    }
     assert cfg["model"] == {"provider": "anthropic", "default": "claude-sonnet-5-5"}  # sem base_url herdado
     assert cfg["plugins"] == {"enabled": [], "clone_timeout_seconds": 9}
 
