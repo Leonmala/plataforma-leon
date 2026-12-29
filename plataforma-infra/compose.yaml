@@ -1,6 +1,7 @@
 # Compose da plataforma-leon. Fase 0: containers VAZIOS (placeholders) só para provar isolamento (specs/fase-0-fundacao.md).
 # MVP do arquivo WhatsApp (specs/fase-2-3-mvp-wa.md): broker e arquivador são os serviços REAIS (build local, ver
-# plataforma-broker/Dockerfile e wa-dispositivos/Dockerfile); os demais seguem placeholders até suas fases.
+# plataforma-broker/Dockerfile e wa-dispositivos/Dockerfile). A CASA dos agentes (hermes-operadores + casa-gestor) usa a
+# imagem de casa/Dockerfile (Hermes fixado por digest + pacote casa_agentes); os demais seguem placeholders até suas fases.
 # DONO_NUMERO e PAREAR_NUMERO vêm do arquivo .env ao lado deste compose (NÃO versionado; escrito por deploy/wa-mvp.sh).
 # Cada serviço: UID próprio, raiz somente leitura, sem capabilities, volume próprio, sem portas publicadas.
 # Redes por par (internal: true). Internet só pelo egress-proxy (squid), com lista de domínios por cliente.
@@ -44,6 +45,7 @@ services:
       net-ingest: {ipv4_address: 10.231.11.2}
       net-ingest-midia: {}
       net-aprov: {ipv4_address: 10.231.12.2}
+      net-casa: {ipv4_address: 10.231.13.2}
       egress-broker: {}
     environment:
       DADOS_DIR: /dados
@@ -51,6 +53,10 @@ services:
       MCP_PORT: "8700"
       INGEST_HOST: 10.231.11.2
       INGEST_PORT: "8701"
+      # /admin (gestor da casa): só no IP da net-casa; sem o arquivo de token o /admin nem sobe
+      ADMIN_HOST: 10.231.13.2
+      ADMIN_PORT: "8703"
+      ADMIN_TOKEN_FILE: /dados/admin-token
       # /interno (aprovação pelo JID): só no IP da net-aprov; nem a net-mcp nem a net-ingest o alcançam
       INTERNO_HOST: 10.231.12.2
       INTERNO_PORT: "8702"
@@ -206,17 +212,79 @@ services:
       start_period: 20s
 
   hermes-operadores:
-    # guarda: perfis restritos dos agentes operadores
-    <<: *vazio
+    # a CASA dos agentes: um 2º Hermes (gateway multiplex) só com os perfis operadores, no volume casa-hermes. Fala com o
+    # broker na net-mcp (ferramentas), com o LLM e o Telegram pelo egress-proxy. Sem docker.sock, sem portas. O
+    # entrypoint da imagem (python -m casa_agentes) aponta o Hermes para o volume da casa e executa `hermes gateway run`.
+    <<: *endurecido
+    build: {context: ., dockerfile: casa/Dockerfile}
+    init: true
+    pids_limit: 256
     user: "10006:10006"
+    command: [gateway]
+    depends_on:
+      egress-proxy: {condition: service_healthy}
     networks: [net-mcp, egress-hermes-operadores]
     environment:
+      CASA_DIR: /casa
+      HOME: /tmp
       HTTPS_PROXY: http://egress-proxy:3128
       https_proxy: http://egress-proxy:3128
-      NO_PROXY: localhost,127.0.0.1
+      NO_PROXY: localhost,127.0.0.1,broker,10.231.10.2
+      no_proxy: localhost,127.0.0.1,broker,10.231.10.2
     volumes:
-      - {type: volume, source: hermes-operadores-dados, target: /dados}
-      - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+      - {type: volume, source: casa-hermes, target: /casa}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 67108864, mode: 01777}}
+    healthcheck:
+      # o gateway grava o próprio estado no volume da casa; `saude` só devolve o código de saída
+      test: [CMD, python, -m, casa_agentes, saude, gateway]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+
+  casa-gestor:
+    # o GESTOR da casa (código nosso, sem LLM): puxa o repo público (github.com, único destino liberado no proxy),
+    # valida com o validador EMBUTIDO na imagem, empurra as políticas ao broker (/admin, net-casa, token admin) e
+    # aplica nos perfis do volume casa-hermes. Serve GET /status (Bearer) na net-mcp. Mesmo uid da casa: os dois
+    # escrevem no mesmo volume; o que os separa é a rede e o volume casa-gestor (tokens admin/status e chaves), que
+    # a casa NÃO monta. Precisa do deploy/casa.sh (cria os segredos em /dados/segredos).
+    <<: *endurecido
+    build: {context: ., dockerfile: casa/Dockerfile}
+    init: true
+    pids_limit: 128
+    user: "10006:10006"
+    command: [gestor]
+    depends_on:
+      egress-proxy: {condition: service_healthy}
+    networks:
+      net-mcp: {ipv4_address: 10.231.10.3}
+      net-casa: {ipv4_address: 10.231.13.3}
+      egress-casa-gestor: {}
+    environment:
+      CASA_DIR: /casa
+      CASA_SEGREDOS_DIR: /dados/segredos
+      CASA_CLONE_DIR: /dados/clone
+      CASA_ESTADO_DIR: /dados/estado
+      CASA_STATUS_HOST: 10.231.10.3
+      CASA_STATUS_PORT: "8710"
+      CASA_STATUS_TOKEN_FILE: /dados/segredos/status-token
+      BROKER_ADMIN_URL: http://10.231.13.2:8703
+      BROKER_ADMIN_TOKEN_FILE: /dados/segredos/admin-token
+      HOME: /tmp
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,10.231.13.2
+      no_proxy: localhost,127.0.0.1,10.231.13.2
+    volumes:
+      - {type: volume, source: casa-hermes, target: /casa}
+      - {type: volume, source: casa-gestor, target: /dados}
+      - {type: tmpfs, target: /tmp, tmpfs: {size: 67108864, mode: 01777}}
+    healthcheck:
+      test: [CMD, python, -m, casa_agentes, saude, gestor]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
 
   egress-proxy:
     # único serviço com internet (rede saida); repassa só HTTPS (CONNECT) para os domínios de cada cliente
@@ -224,7 +292,7 @@ services:
     image: ubuntu/squid:7.2-26.04_stable@sha256:ce85cbfd7261f87b3679b2972e65e275cbf32676219b3bd01ba4039f1fb6fd44
     user: "584792:584792"
     pids_limit: 256
-    networks: [saida, egress-broker, egress-arquivador, egress-midia-worker, egress-mensageiro, egress-hermes-operadores]
+    networks: [saida, egress-broker, egress-arquivador, egress-midia-worker, egress-mensageiro, egress-hermes-operadores, egress-casa-gestor]
     # sem o pebble da imagem (o tmpfs em /var/lib/pebble esconderia a camada do serviço): binário real do squid
     entrypoint: ["/usr/sbin/squid-gnutls", "-f", "/etc/squid/squid.conf", "-NYC"]
     init: true
@@ -242,10 +310,14 @@ services:
       retries: 3
 
 networks:
-  net-mcp:  # hermes-operadores↔broker (no MVP o hermes-agent também entra, via `docker network connect`)
+  net-mcp:  # hermes-operadores↔broker (8700) e casa-gestor (status 8710); no MVP o hermes-agent também entra
     internal: true
     ipam:
       config: [{subnet: 10.231.10.0/24}]
+  net-casa:  # casa-gestor↔broker: só o /admin do broker (8703); nunca na net-mcp
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.13.0/24}]
   net-ingest:  # arquivador↔broker
     internal: true
     ipam:
@@ -276,6 +348,10 @@ networks:
     internal: true
     ipam:
       config: [{subnet: 10.231.5.0/24}]
+  egress-casa-gestor:  # casa-gestor↔egress-proxy (só github.com)
+    internal: true
+    ipam:
+      config: [{subnet: 10.231.6.0/24}]
   saida: {}  # só o egress-proxy: a única porta para a internet
 
 volumes:
@@ -283,7 +359,8 @@ volumes:
   verificador-dados: {}
   arquivador-sessao: {}
   mensageiro-sessao: {}
-  hermes-operadores-dados: {}
+  casa-hermes: {}  # perfis e dados dos agentes (hermes-operadores + casa-gestor)
+  casa-gestor: {}  # só do gestor: clone do repo, estado, token admin/status e chaves
 
 configs:
   squid-conf:

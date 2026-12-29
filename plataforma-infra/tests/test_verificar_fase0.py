@@ -31,16 +31,26 @@ COMPOSE_REAL = RAIZ / "compose.yaml"
 COMPOSE_ARG = "/opt/plataforma-falso/compose.yaml"
 SEGREDO = "SEGREDO-FALSO-9f3a1c"
 
-VAZIOS = ["broker", "verificador", "arquivador", "midia-worker", "mensageiro", "hermes-operadores"]
+VAZIOS = [
+    "broker",
+    "verificador",
+    "arquivador",
+    "midia-worker",
+    "mensageiro",
+    "hermes-operadores",
+    "casa-gestor",
+]
 PROXY = "egress-proxy"
 TODOS = [*VAZIOS, PROXY]
 UIDS = {s: str(10001 + i) for i, s in enumerate(VAZIOS)}
+UIDS["casa-gestor"] = UIDS["hermes-operadores"]  # a casa e o gestor dividem o volume casa-hermes
 PERMITIDOS = {
     "broker": {"oauth2.googleapis.com"},
     "arquivador": {"web.whatsapp.com"},
     "midia-worker": {"web.whatsapp.com"},
     "mensageiro": {"web.whatsapp.com"},
-    "hermes-operadores": {"api.anthropic.com"},
+    "hermes-operadores": {"api.anthropic.com", "api.telegram.org"},
+    "casa-gestor": {"github.com"},
 }
 ACEITES = ["A0.4", "A0.5", "A0.6", "A0.6b", "A0.7", "A0.8", "A0.9"]
 REAIS = [
@@ -48,8 +58,15 @@ REAIS = [
     "verificador",
     "arquivador",
     "mensageiro",
+    "hermes-operadores",
+    "casa-gestor",
 ]  # imagens reais: sem curl/nc, sondadas por container descartável na rede deles
-PORTA_REAL = {"verificador": 8800, "mensageiro": 8801}  # só no IP da net-aprov
+# porta própria e a ÚNICA rede em que responde (verificador/mensageiro: net-aprov; status do gestor: net-mcp)
+PORTA_REAL = {
+    "verificador": (8800, "net-aprov"),
+    "mensageiro": (8801, "net-aprov"),
+    "casa-gestor": (8710, "net-mcp"),
+}
 PLACEHOLDERS = [s for s in VAZIOS if s not in REAIS]
 IMAGEM_CURL = "curlimages/curl:8.24.0@sha256:" + "a" * 64
 
@@ -95,6 +112,7 @@ class Mundo:
             "net-mcp": {8700},
             "net-ingest": {8701},
             "net-aprov": {8702},
+            "net-casa": {8703},
         }  # cada porta SÓ no IP da rede dela
     )
     ouvindo: set[str] = field(default_factory=set)
@@ -273,8 +291,9 @@ class FakeHost:
             return self.m.broker_ouve and any(
                 porta in ouvintes.get(r.removeprefix("plataforma_"), set()) for r in validas
             )
-        if alvo in PORTA_REAL:  # verificador e mensageiro: a porta própria, só para quem está na net-aprov
-            return porta == PORTA_REAL[alvo] and "plataforma_net-aprov" in validas
+        if alvo in PORTA_REAL:  # verificador, mensageiro e status do gestor: a porta própria, só na rede dela
+            porta_real, rede_real = PORTA_REAL[alvo]
+            return porta == porta_real and f"plataforma_{rede_real}" in validas
         if alvo in REAIS:
             return False  # o arquivador não escuta porta nenhuma
         return porta == 8700 and alvo in self.m.ouvindo
@@ -721,10 +740,11 @@ def test_a04_marcas_gravadas_no_mountpoint_e_removidas_no_fim(mundo: Mundo, tmp_
             ("verificador", "verificador-dados"),
             ("arquivador", "arquivador-sessao"),
             ("mensageiro", "mensageiro-sessao"),
-            ("hermes-operadores", "hermes-operadores-dados"),
+            ("casa-gestor", "casa-gestor"),
         ]
     }
     assert esperadas <= set(host.escritas)
+    assert not any("marca-hermes-operadores" in c for c in host.escritas), "a casa só monta /casa: sem marca"
     assert host.arquivos == {}
 
 
