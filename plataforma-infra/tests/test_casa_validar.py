@@ -516,7 +516,7 @@ def test_plataformas_conhecidas_do_hermes_1_0_5() -> None:
 def _constante_do_broker(nome: str) -> set[str]:
     """Lê (sem importar) uma constante de conjunto do politica.py do broker no mesmo repositório.
 
-    Aceita literal, `frozenset({...})`, nome de outra constante e uniões com `|` (ex.: `frozenset(...) | VAULT`).
+    Aceita literal, `frozenset({...})`, nome de outra constante e uniões com `|` (`frozenset(...) | VAULT`).
     """
     fonte = (REPO / "plataforma-broker" / "src" / "plataforma_broker" / "politica.py").read_text(
         encoding="utf-8"
@@ -529,12 +529,14 @@ def _constante_do_broker(nome: str) -> set[str]:
         if isinstance(no, ast.Name):
             return buscar(no.id)
         if isinstance(no, ast.Call):
-            return {str(v) for v in ast.literal_eval(no.args[0])}
+            return avaliar(no.args[0])
         return {str(v) for v in ast.literal_eval(no)}
 
     def buscar(alvo: str) -> set[str]:
         for no in ast.walk(arvore):
-            if isinstance(no, ast.Assign) and any(isinstance(t, ast.Name) and t.id == alvo for t in no.targets):
+            alvos = no.targets if isinstance(no, ast.Assign) else []
+            if any(isinstance(t, ast.Name) and t.id == alvo for t in alvos):
+                assert isinstance(no, ast.Assign)
                 return avaliar(no.value)
         raise AssertionError(f"{alvo} não encontrado no politica.py do broker")
 
