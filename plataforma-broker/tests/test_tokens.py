@@ -93,3 +93,23 @@ def test_tipo_invalido(tokens: Tokens) -> None:
 def test_persiste_entre_instancias(tmp_path: Path, relogio: Relogio) -> None:
     t = Tokens(tmp_path / "t.db", relogio=relogio).emitir("a")
     assert Tokens(tmp_path / "t.db", relogio=relogio).validar(t) == ("a", "agente")
+
+
+def test_tem_token_ativo_considera_tipo_revogacao_e_validade(tokens: Tokens, relogio: Relogio) -> None:
+    assert not tokens.tem_token_ativo("a")
+    tokens.emitir("a", tipo="ingest")
+    assert not tokens.tem_token_ativo("a") and tokens.tem_token_ativo("a", "ingest")
+    t = tokens.emitir("a")
+    assert tokens.tem_token_ativo("a") and not tokens.tem_token_ativo("b")
+    tokens.revogar("a")
+    assert not tokens.tem_token_ativo("a")
+    tokens.emitir("a")
+    relogio.agora += 91 * 86400
+    assert not tokens.tem_token_ativo("a") and tokens.validar(t) is None
+
+
+def test_revogar_valor_mexe_so_no_token_apresentado(tokens: Tokens) -> None:
+    um, dois = tokens.emitir("a"), tokens.emitir("a")
+    assert tokens.revogar_valor(um) is True and tokens.revogar_valor(um) is False
+    assert tokens.validar(um) is None and tokens.validar(dois) == ("a", "agente")
+    assert tokens.revogar_valor("nunca-emitido") is False

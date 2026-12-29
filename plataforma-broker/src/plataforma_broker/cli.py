@@ -19,16 +19,18 @@ import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import uvicorn
 from starlette.applications import Starlette
 
+from plataforma_broker.admin_api import AplicadorDePoliticas, criar_app_admin
 from plataforma_broker.auditoria import Auditoria
 from plataforma_broker.escrita import FerramentasEscrita
 from plataforma_broker.executores import ClienteGmail as ClienteEnvioGmail
 from plataforma_broker.executores import Executor, ExecutorEmail, ExecutorWhatsApp
 from plataforma_broker.ferramentas_mail import FerramentasMail
+from plataforma_broker.ferramentas_vault import FerramentasVault
 from plataforma_broker.gmail import ClienteGmail
 from plataforma_broker.gmail_envio import PostGmail
 from plataforma_broker.google_api import ApiGoogle
@@ -38,9 +40,15 @@ from plataforma_broker.ingest_api import criar_app_ingest
 from plataforma_broker.interno_api import TOKEN_TAMANHO_MINIMO, criar_app_interno
 from plataforma_broker.mcp_server import canonico_padrao, criar_app_mcp
 from plataforma_broker.pendentes import Pendentes
-from plataforma_broker.politica import Politica, PoliticaInvalida, carregar_politicas
+from plataforma_broker.politica import (
+    Politica,
+    PoliticaInvalida,
+    PoliticasVigentes,
+    carregar_politicas,
+)
 from plataforma_broker.protocolos import ArmazemLike
-from plataforma_broker.tokens import TIPOS, Tokens
+from plataforma_broker.tokens import TIPOS, Tokens, nome_de_agente_valido
+from plataforma_broker.vault import ErroVault, Vault
 
 logger = logging.getLogger("plataforma_broker")
 
@@ -63,6 +71,10 @@ class Config:
     interno_token_file: Path | None = None
     mensageiro_url: str = "http://mensageiro:8801"
     mensageiro_token_file: Path | None = None
+    # /admin (gestor da casa -> broker): porta própria, só na rede net-casa; só sobe se o arquivo existir
+    admin_host: str = "127.0.0.1"
+    admin_port: int = 8703
+    admin_token_file: Path | None = None
 
 
 def _porta(env: Mapping[str, str], nome: str, padrao: int) -> int:
@@ -96,6 +108,9 @@ def config_do_ambiente(env: Mapping[str, str]) -> Config:
         interno_token_file=_arquivo(env, "INTERNO_TOKEN_FILE"),
         mensageiro_url=env.get("MENSAGEIRO_URL", "").strip() or "http://mensageiro:8801",
         mensageiro_token_file=_arquivo(env, "MENSAGEIRO_TOKEN_FILE"),
+        admin_host=env.get("ADMIN_HOST", "").strip() or "127.0.0.1",
+        admin_port=_porta(env, "ADMIN_PORT", 8703),
+        admin_token_file=_arquivo(env, "ADMIN_TOKEN_FILE"),
     )
 
 
@@ -129,10 +144,11 @@ async def servir(
     ingest_app: Starlette,
     *,
     interno_app: Starlette | None = None,
+    admin_app: Starlette | None = None,
     parar: asyncio.Event | None = None,
     instalar_sinais: bool = True,
 ) -> int:
-    """Sobe MCP, ingest e (se houver) /interno nos seus hosts/portas. 0 = encerrou a pedido; 1 = falha."""
+    """Sobe MCP, ingest e, se houver, /interno e /admin. 0 = encerrou a pedido; 1 = falha."""
     parar = parar if parar is not None else asyncio.Event()
 
     def servidor(app: Starlette, host: str, porta: int) -> _Servidor:
@@ -147,6 +163,8 @@ async def servir(
     ]
     if interno_app is not None:
         servidores.append(("interno", servidor(interno_app, cfg.interno_host, cfg.interno_port)))
+    if admin_app is not None:
+        servidores.append(("admin", servidor(admin_app, cfg.admin_host, cfg.admin_port)))
     loop = asyncio.get_running_loop()
     sinais = (signal.SIGINT, signal.SIGTERM) if instalar_sinais else ()
     for s in sinais:
@@ -182,17 +200,24 @@ class _Contexto:
         canonico: Callable[[str], str],
         transporte: Transporte | None = None,
         relogio: Callable[[], float] | None = None,
+        saida_binaria: BinaryIO | None = None,
     ) -> None:
         self.cfg = cfg
         self.canonico = canonico
         self._transporte = transporte
         self._relogio = relogio
+        self._saida_binaria = saida_binaria
         self._conta: ContaGoogle | None = None
         self._abrir = abrir_armazem
         self._armazem: ArmazemLike | None = None
         self._tokens: Tokens | None = None
         self._auditoria: Auditoria | None = None
         self._pendentes: Pendentes | None = None
+
+    @property
+    def saida_binaria(self) -> BinaryIO:
+        """Destino de dados binários (tar do vault): o stdout cru, a menos que o teste injete outro."""
+        return self._saida_binaria if self._saida_binaria is not None else sys.stdout.buffer
 
     @property
     def tokens(self) -> Tokens:
@@ -465,6 +490,12 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
             else None
         )
         executores = _montar_executores(ctx, token_mensageiro)
+        # /admin só sobe se o arquivo do token existir (sem ele, ninguém aplica política por HTTP)
+        token_admin = (
+            _ler_token_de_arquivo(cfg.admin_token_file, "ADMIN_TOKEN_FILE")
+            if cfg.admin_token_file is not None and cfg.admin_token_file.is_file()
+            else None
+        )
     except ValueError as e:
         print(f"erro: {e}", file=sys.stderr)
         return RC_USO
@@ -477,26 +508,61 @@ def _cmd_serve(ctx: _Contexto, args: argparse.Namespace) -> int:
         args={"politicas": {n: p.hash for n, p in politicas.items()}},
     )
     logger.info("politicas carregadas: %s", ", ".join(sorted(politicas)) or "(nenhuma)")
-    mail = _criar_mail(ctx, auditoria, politicas)
+    # Uma só instância viva: o /admin a troca e todas as ferramentas (e o middleware) a leem por requisição.
+    vigentes = PoliticasVigentes(politicas)
+    mail = _criar_mail(ctx, auditoria, vigentes)
     interrompidas = ctx.pendentes.recuperar_interrompidas()  # nunca reexecuta: só marca como falhou
     if interrompidas:
         auditoria.registrar("broker", "serve", "negado", "pendentes_interrompidas", args={"n": interrompidas})
         logger.warning("%d pendente(s) interrompida(s) na partida marcadas como falhou", interrompidas)
-    escrita: FerramentasEscrita | None = None
-    if any(set(p.ferramentas) & FERRAMENTAS_DE_ESCRITA for p in politicas.values()):
-        escrita = FerramentasEscrita(ctx.pendentes, auditoria, politicas, armazem, canonico=ctx.canonico)
+    # As ferramentas de escrita e do vault ficam sempre registradas: uma política aplicada depois (sem
+    # reiniciar) pode liberá-las, e cada chamada é conferida na política vigente.
+    escrita = FerramentasEscrita(ctx.pendentes, auditoria, vigentes, armazem, canonico=ctx.canonico)
+    vault = FerramentasVault(Vault(cfg.dados / "vault"), auditoria, vigentes)
     mcp_app = criar_app_mcp(
-        armazem, tokens, auditoria, politicas, canonico=ctx.canonico, mail=mail, escrita=escrita
+        armazem,
+        tokens,
+        auditoria,
+        vigentes,
+        canonico=ctx.canonico,
+        mail=mail,
+        escrita=escrita,
+        vault=vault,
     )
     ingest_app = criar_app_ingest(armazem, tokens, auditoria)
     interno_app: Starlette | None = None
     if token_interno:
         interno_app = criar_app_interno(
-            ctx.pendentes, auditoria, politicas, armazem, executores, token_interno
+            ctx.pendentes, auditoria, vigentes, armazem, executores, token_interno
         )
-    elif escrita is not None:
+    elif any(set(p.ferramentas) & FERRAMENTAS_DE_ESCRITA for p in politicas.values()):
         logger.warning("INTERNO_TOKEN_FILE ausente: /interno desligado, pendentes não serão aprovadas")
-    return asyncio.run(servir(cfg, mcp_app, ingest_app, interno_app=interno_app))
+    admin_app: Starlette | None = None
+    if token_admin:
+        aplicador = AplicadorDePoliticas(cfg.dados, vigentes, tokens, auditoria)
+        admin_app = criar_app_admin(aplicador, auditoria, token_admin)
+    else:
+        logger.info("ADMIN_TOKEN_FILE ausente ou inexistente: /admin desligado")
+    return asyncio.run(servir(cfg, mcp_app, ingest_app, interno_app=interno_app, admin_app=admin_app))
+
+
+def _cmd_vault_exportar(ctx: _Contexto, args: argparse.Namespace) -> int:
+    """Tar do vault de UM agente no stdout (backup pelo host; nunca para a Marina). Só os arquivos .md."""
+    if not nome_de_agente_valido(args.agente):
+        return _erro("nome de agente inválido")
+    vault = Vault(ctx.cfg.dados / "vault")
+    try:
+        if not vault.existe(args.agente):
+            print(f"erro: agente sem vault: {args.agente}", file=sys.stderr)
+            return 1
+        saida = ctx.saida_binaria
+        n = vault.exportar(args.agente, saida)
+        saida.flush()
+    except ErroVault as e:
+        return _erro(e.mensagem)
+    ctx.auditar(f"vault_exportar:{args.agente}", args={"arquivos": n})
+    print(f"{n} arquivo(s) exportado(s)", file=sys.stderr)
+    return 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -543,6 +609,9 @@ def _parser() -> argparse.ArgumentParser:
         "entrada", help="endereço de retorno completo, ou só o code (`-` lê do stdin)"
     )
     comando(google, "status", _cmd_google_status)
+
+    vault = sub.add_parser("vault").add_subparsers(dest="sub", required=True)
+    comando(vault, "exportar", _cmd_vault_exportar).add_argument("agente")
     return p
 
 
@@ -554,6 +623,7 @@ def main(
     canonico: Callable[[str], str] | None = None,
     transporte: Transporte | None = None,
     relogio: Callable[[], float] | None = None,
+    saida_binaria: BinaryIO | None = None,
 ) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -564,7 +634,12 @@ def main(
     except ValueError as e:
         return _erro(str(e))
     ctx = _Contexto(
-        cfg, abrir_armazem or _abrir_armazem_real, canonico or canonico_padrao, transporte, relogio
+        cfg,
+        abrir_armazem or _abrir_armazem_real,
+        canonico or canonico_padrao,
+        transporte,
+        relogio,
+        saida_binaria,
     )
     try:
         return int(args.funcao(ctx, args))

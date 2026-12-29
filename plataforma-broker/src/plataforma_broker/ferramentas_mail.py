@@ -39,7 +39,7 @@ class FerramentasMail:
     ) -> None:
         self._cliente = cliente
         self._auditoria = auditoria
-        self._politicas = dict(politicas)
+        self._politicas = politicas  # instância viva (PoliticasVigentes): lida a cada chamada
 
     # --- auxiliares -------------------------------------------------------------------------------------
     def _negar(
