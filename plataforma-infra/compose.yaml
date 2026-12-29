@@ -43,7 +43,7 @@ services:
       net-mcp: {ipv4_address: 10.231.10.2}
       net-ingest: {ipv4_address: 10.231.11.2}
       net-ingest-midia: {}
-      net-interno: {}
+      net-aprov: {ipv4_address: 10.231.12.2}
       egress-broker: {}
     environment:
       DADOS_DIR: /dados
@@ -51,10 +51,16 @@ services:
       MCP_PORT: "8700"
       INGEST_HOST: 10.231.11.2
       INGEST_PORT: "8701"
+      # /interno (aprovação pelo JID): só no IP da net-aprov; nem a net-mcp nem a net-ingest o alcançam
+      INTERNO_HOST: 10.231.12.2
+      INTERNO_PORT: "8702"
+      INTERNO_TOKEN_FILE: /dados/interno-token
+      MENSAGEIRO_URL: http://10.231.12.4:8801
+      MENSAGEIRO_TOKEN_FILE: /dados/mensageiro-token
       DONO_NUMERO: ${DONO_NUMERO:-}
       HTTPS_PROXY: http://egress-proxy:3128
       https_proxy: http://egress-proxy:3128
-      NO_PROXY: localhost,127.0.0.1
+      NO_PROXY: localhost,127.0.0.1,10.231.12.4
     volumes:
       - {type: volume, source: broker-dados, target: /dados}
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
@@ -71,13 +77,43 @@ services:
       start_period: 20s
 
   verificador:
-    # guarda: semente TOTP, estado das aprovações (SEM saída para a internet)
-    <<: *vazio
+    # aprovação pelo JID do Leon: confere quem respondeu (JID), o que citou (prévia atual) e o hash antes de mandar o
+    # broker executar. Mesma imagem do broker; só a net-aprov, SEM saída para a internet. Estado em /dados.
+    # Precisa de GRUPO_APROVACOES, LEON_NUMERO, LEON_LID e CHIP_JIDS no .env (deploy/envio.sh só o sobe com eles).
+    <<: *endurecido
+    build: {context: ../plataforma-broker, dockerfile: Dockerfile}
+    init: true
+    pids_limit: 128
     user: "10002:10002"
-    networks: [net-interno, net-aprov]
+    command: [python, -m, plataforma_broker.verificador, serve]
+    networks:
+      net-aprov: {ipv4_address: 10.231.12.3}
+    environment:
+      VERIFICADOR_HOST: 10.231.12.3
+      VERIFICADOR_PORT: "8800"
+      VERIFICADOR_DADOS_DIR: /dados
+      BROKER_URL: http://10.231.12.2:8702
+      MENSAGEIRO_URL: http://10.231.12.4:8801
+      VERIFICADOR_BROKER_TOKEN_FILE: /dados/broker-token
+      VERIFICADOR_POSTAR_TOKEN_FILE: /dados/postar-token
+      MENSAGEIRO_EVENTOS_TOKEN_FILE: /dados/eventos-token
+      GRUPO_APROVACOES: ${GRUPO_APROVACOES:-}
+      LEON_NUMERO: ${DONO_NUMERO:-}
+      LEON_LID: ${LEON_LID:-}
+      CHIP_JIDS: ${CHIP_JIDS:-}
     volumes:
       - {type: volume, source: verificador-dados, target: /dados}
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, socket; socket.create_connection((os.environ['VERIFICADOR_HOST'], int(os.environ['VERIFICADOR_PORT'])), 3).close()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   arquivador:
     # guarda: sessão Baileys do número do Leon. Só LÊ o WhatsApp; fala com o broker na net-ingest (8701) e com o
@@ -124,17 +160,50 @@ services:
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
 
   mensageiro:
-    # guarda: sessão Baileys do chip
-    <<: *vazio
+    # guarda: sessão Baileys do CHIP (número do robô) e o registro de idempotência dos envios. Só fala com o
+    # verificador/broker na net-aprov e com o WhatsApp pelo egress-proxy. `profiles: [chip]`: NÃO sobe até haver chip
+    # (docker compose --profile chip up -d mensageiro). Precisa de GRUPO_APROVACOES (e CHIP_NUMERO no 1º pareamento).
+    <<: *endurecido
+    build: {context: ../wa-dispositivos, dockerfile: Dockerfile}
+    init: true
+    pids_limit: 128
     user: "10005:10005"
-    networks: [net-aprov, egress-mensageiro]
+    profiles: [chip]
+    command: [node, dist/mensageiro/main.js]
+    depends_on:
+      egress-proxy: {condition: service_healthy}
+    networks:
+      net-aprov: {ipv4_address: 10.231.12.4}
+      egress-mensageiro: {}
     environment:
+      ESCUTA: 10.231.12.4
+      PORTA: "8801"
+      VERIFICADOR_URL: http://10.231.12.3:8800
+      GRUPO_APROVACOES: ${GRUPO_APROVACOES:-}
+      PAREAR_NUMERO: ${CHIP_NUMERO:-}
+      SESSAO_DIR: /dados/sessao
+      ENVIADOS_FILE: /dados/enviados.json
+      BROKER_TOKEN_FILE: /dados/broker-token
+      VERIFICADOR_TOKEN_FILE: /dados/postar-token
+      MENSAGEIRO_TOKEN_FILE: /dados/eventos-token
+      HOME: /tmp
       HTTPS_PROXY: http://egress-proxy:3128
       https_proxy: http://egress-proxy:3128
-      NO_PROXY: localhost,127.0.0.1
+      NO_PROXY: localhost,127.0.0.1,10.231.12.2,10.231.12.3
     volumes:
       - {type: volume, source: mensageiro-sessao, target: /dados}
       - {type: tmpfs, target: /tmp, tmpfs: {size: 16777216, mode: 01777}}
+    healthcheck:
+      # GET /saude (sem token; 200 mesmo desconectado: "healthy" = processo e servidor de pé). Sem $ (o compose interpolaria)
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://' + process.env.ESCUTA + ':' + process.env.PORTA + '/saude').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
 
   hermes-operadores:
     # guarda: perfis restritos dos agentes operadores
@@ -183,10 +252,10 @@ networks:
       config: [{subnet: 10.231.11.0/24}]
   net-ingest-midia:  # midia-worker↔broker
     internal: true
-  net-interno:  # verificador↔broker
+  net-aprov:  # broker (/interno 8702) ↔ verificador (8800) ↔ mensageiro (8801): aprovação pelo JID, sem internet
     internal: true
-  net-aprov:  # mensageiro↔verificador
-    internal: true
+    ipam:
+      config: [{subnet: 10.231.12.0/24}]
   egress-broker:  # broker↔egress-proxy
     internal: true
     ipam:

@@ -23,11 +23,47 @@ export class ConfigInvalida extends Error {
   }
 }
 
-type Env = Record<string, string | undefined>;
+export type Env = Record<string, string | undefined>;
 
-function vazioParaNull(v: string | undefined): string | null {
+export function vazioParaNull(v: string | undefined): string | null {
   const t = v?.trim();
   return t === undefined || t === "" ? null : t;
+}
+
+/** PAREAR_NUMERO: só dígitos com DDI (8 a 15); vazio = não parear. */
+export function lerParearNumero(env: Env): string | null {
+  const bruto = vazioParaNull(env["PAREAR_NUMERO"]);
+  if (bruto === null) return null;
+  const digitos = bruto.replace(/[\s+()-]/g, "");
+  if (!/^\d{8,15}$/.test(digitos)) {
+    throw new ConfigInvalida("PAREAR_NUMERO inválido: use só dígitos com DDI (8 a 15 dígitos)");
+  }
+  return digitos;
+}
+
+/** HTTPS_PROXY (ou https_proxy) do websocket do WhatsApp; vazio = sem proxy. */
+export function lerProxy(env: Env): string | null {
+  const proxy = vazioParaNull(env["HTTPS_PROXY"]) ?? vazioParaNull(env["https_proxy"]);
+  if (proxy !== null) {
+    try {
+      new URL(proxy);
+    } catch {
+      throw new ConfigInvalida("HTTPS_PROXY inválida");
+    }
+  }
+  return proxy;
+}
+
+/** WA_VERSION forçada (três inteiros); vazio = descobrir pelo proxy. */
+export function lerWaVersion(env: Env): [number, number, number] | null {
+  const v = vazioParaNull(env["WA_VERSION"]);
+  if (v === null) return null;
+  const partes = v.split(/[.,]/).map((x) => Number(x.trim()));
+  const [a, b, c] = partes;
+  if (partes.length !== 3 || a === undefined || b === undefined || c === undefined || partes.some((n) => !Number.isInteger(n) || n < 0)) {
+    throw new ConfigInvalida("WA_VERSION inválida: use três inteiros, ex.: 2,3000,1234567890");
+  }
+  return [a, b, c];
 }
 
 export function lerConfig(env: Env): Config {
@@ -39,35 +75,9 @@ export function lerConfig(env: Env): Config {
     throw new ConfigInvalida("BROKER_INGEST_URL inválida (esperado http://host:porta)");
   }
 
-  let parearNumero: string | null = null;
-  const bruto = vazioParaNull(env["PAREAR_NUMERO"]);
-  if (bruto !== null) {
-    const digitos = bruto.replace(/[\s+()-]/g, "");
-    if (!/^\d{8,15}$/.test(digitos)) {
-      throw new ConfigInvalida("PAREAR_NUMERO inválido: use só dígitos com DDI (8 a 15 dígitos)");
-    }
-    parearNumero = digitos;
-  }
-
-  const proxy = vazioParaNull(env["HTTPS_PROXY"]) ?? vazioParaNull(env["https_proxy"]);
-  if (proxy !== null) {
-    try {
-      new URL(proxy);
-    } catch {
-      throw new ConfigInvalida("HTTPS_PROXY inválida");
-    }
-  }
-
-  let waVersion: Config["waVersion"] = null;
-  const v = vazioParaNull(env["WA_VERSION"]);
-  if (v !== null) {
-    const partes = v.split(/[.,]/).map((x) => Number(x.trim()));
-    const [a, b, c] = partes;
-    if (partes.length !== 3 || a === undefined || b === undefined || c === undefined || partes.some((n) => !Number.isInteger(n) || n < 0)) {
-      throw new ConfigInvalida("WA_VERSION inválida: use três inteiros, ex.: 2,3000,1234567890");
-    }
-    waVersion = [a, b, c];
-  }
+  const parearNumero = lerParearNumero(env);
+  const proxy = lerProxy(env);
+  const waVersion = lerWaVersion(env);
 
   return {
     brokerUrl,

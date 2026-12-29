@@ -588,7 +588,7 @@ def test_outros_servicos_existem_no_compose() -> None:
     assert m
     nomes = set(m.group(1).split())
     assert nomes <= set(compose["services"])
-    assert nomes == set(compose["services"]) - {"broker", "arquivador"}
+    assert nomes == set(compose["services"]) - {"broker", "arquivador", "verificador", "mensageiro"}
 
 
 def test_nome_do_container_do_hermes_por_variavel(amb: Ambiente) -> None:

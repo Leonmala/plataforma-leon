@@ -4,6 +4,8 @@
 import { get } from "node:https";
 import type { Agent } from "node:http";
 
+import { nomeErro, type Logger } from "./log.js";
+
 export type WAVersion = [number, number, number];
 
 export const URL_SW = "https://web.whatsapp.com/sw.js";
@@ -52,4 +54,28 @@ export async function buscarVersaoWa(
   tempoMs = 10_000,
 ): Promise<WAVersion | null> {
   return extrairVersao(await baixar(URL_SW, agent, tempoMs));
+}
+
+/** Versão a usar no socket: a forçada (WA_VERSION), a obtida pelo proxy ou undefined (padrão do Baileys). */
+export async function versaoRecente(
+  forcada: WAVersion | null,
+  log: Logger,
+  agent: Agent | undefined,
+  baixar: BaixarTexto = baixarTexto,
+): Promise<WAVersion | undefined> {
+  if (forcada) return forcada;
+  try {
+    const v = await buscarVersaoWa(agent, baixar);
+    if (v) {
+      log.info({ versao: v.join(".") }, "versão do WhatsApp Web obtida pelo proxy");
+      return v;
+    }
+    log.warn({}, "sw.js sem client_revision; usando a versão embutida do Baileys (pode dar 405)");
+  } catch (e) {
+    log.warn(
+      { erro: nomeErro(e), motivo: e instanceof Error ? e.message.slice(0, 80) : "" },
+      "não foi possível consultar a versão do WhatsApp Web pelo proxy; usando a do Baileys (pode dar 405)",
+    );
+  }
+  return undefined;
 }

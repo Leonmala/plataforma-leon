@@ -42,8 +42,7 @@ MEMBROS_DAS_REDES = {
     "net-mcp": ("hermes-operadores", "broker"),
     "net-ingest": ("arquivador", "broker"),
     "net-ingest-midia": ("midia-worker", "broker"),
-    "net-interno": ("verificador", "broker"),
-    "net-aprov": ("mensageiro", "verificador"),
+    "net-aprov": ("broker", "verificador", "mensageiro"),
     "egress-broker": ("broker", PROXY),
     "egress-arquivador": ("arquivador", PROXY),
     "egress-midia-worker": ("midia-worker", PROXY),
@@ -52,11 +51,23 @@ MEMBROS_DAS_REDES = {
     "saida": (PROXY,),
 }
 # serviços com imagem real: sem curl/nc dentro, sondados por container descartável na rede deles
-REAIS = ("broker", "arquivador")
-# sub-redes fixas do compose (egress 1-5; net-mcp e net-ingest com IP fixo do broker): sem colisão com o host
-SUBREDES_FIXAS = (*(f"10.231.{i}.0/24" for i in range(1, 6)), "10.231.10.0/24", "10.231.11.0/24")
-# ouvintes reais: serviço -> {rede (sem prefixo): porta}. O broker escuta cada porta SÓ no IP da rede dela.
-OUVINTES_REAIS = {"broker": {"net-mcp": 8700, "net-ingest": 8701}}
+REAIS = ("broker", "verificador", "arquivador", "mensageiro")
+# serviços que podem não existir: o mensageiro tem `profiles: [chip]` e só sobe quando houver chip
+OPCIONAIS = ("mensageiro",)
+# sub-redes fixas do compose (egress 1-5; net-mcp, net-ingest e net-aprov com IP fixo): sem colisão com o host
+SUBREDES_FIXAS = (
+    *(f"10.231.{i}.0/24" for i in range(1, 6)),
+    "10.231.10.0/24",
+    "10.231.11.0/24",
+    "10.231.12.0/24",
+)
+# ouvintes reais: serviço -> {rede (sem prefixo): porta}. Cada porta só escuta no IP da rede dela
+# (o /interno do broker, 8702, só na net-aprov: nunca na net-mcp nem na net-ingest).
+OUVINTES_REAIS = {
+    "broker": {"net-mcp": 8700, "net-ingest": 8701, "net-aprov": 8702},
+    "verificador": {"net-aprov": 8800},
+    "mensageiro": {"net-aprov": 8801},
+}
 # exceção do MVP (A0.8): container de fora -> rede do projeto em que pode estar (e só o broker:8700 nela)
 EXCECOES_MVP = {os.environ.get("HERMES_CONTAINER") or "hermes-agent": "net-mcp"}
 PORTA_MCP = 8700
@@ -213,6 +224,8 @@ class _Verificador:
         self.nomes: dict[str, str] = {}
         self.inspecao: dict[str, dict[str, Any]] = {}
         self.fora: dict[str, dict[str, Any]] = {}
+        self.todos: tuple[str, ...] = TODOS  # serviços presentes (os OPCIONAIS ausentes saem em descobrir)
+        self.vazios: tuple[str, ...] = VAZIOS
         self.erro = False
 
     # --- saída -------------------------------------------------------------------------------------
@@ -402,22 +415,27 @@ class _Verificador:
             partes = linha.split()
             if len(partes) == 2:
                 self.nomes[partes[0]] = partes[1]
-        faltam = [svc for svc in TODOS if svc not in self.nomes]
+        faltam = [svc for svc in TODOS if svc not in self.nomes and svc not in OPCIONAIS]
         if r.rc != 0 or faltam:
             self.emitir(f"# serviços ausentes no compose ps: {faltam}")
             return False
+        self.todos = tuple(svc for svc in TODOS if svc in self.nomes)
+        self.vazios = tuple(svc for svc in VAZIOS if svc in self.nomes)
+        for svc in OPCIONAIS:
+            if svc not in self.nomes:
+                self.emitir(f"# {svc} não está no projeto (profile chip): não verificado")
         return self.carregar_inspecao()
 
     def carregar_inspecao(self) -> bool:
-        r = self.docker(["inspect", *[self.ct(svc) for svc in TODOS]])
+        r = self.docker(["inspect", *[self.ct(svc) for svc in self.todos]])
         dados = _json(r.saida)
         if r.rc != 0 or not isinstance(dados, list):
             self.emitir(f"# docker inspect dos containers do projeto falhou (rc={r.rc})")
             return False
         por_nome = {str(d.get("Name", "")).lstrip("/"): d for d in dados if isinstance(d, dict)}
-        if any(self.ct(svc) not in por_nome for svc in TODOS):
+        if any(self.ct(svc) not in por_nome for svc in self.todos):
             return False
-        self.inspecao = {svc: por_nome[self.ct(svc)] for svc in TODOS}
+        self.inspecao = {svc: por_nome[self.ct(svc)] for svc in self.todos}
         return True
 
     def listar_fora(self, com_status: bool) -> list[tuple[str, str]]:
@@ -457,7 +475,7 @@ class _Verificador:
     # --- A0.5 --------------------------------------------------------------------------------------
     def a05(self, aceite: str, rot: str) -> None:
         seguras = ("no-new-privileges", "no-new-privileges:true", "no-new-privileges=true")
-        for svc in TODOS:
+        for svc in self.todos:
             d = self.inspecao[svc]
             hc = d.get("HostConfig") or {}
             prob: list[str] = []
@@ -515,8 +533,8 @@ class _Verificador:
                         volumes_fora.add(str(mt["Name"]))
         donos: dict[str, set[str]] = {}
         volumes: dict[str, str] = {}  # serviço -> nome do volume montado em /dados
-        problemas: dict[str, list[str]] = {svc: [] for svc in TODOS}
-        for svc in TODOS:
+        problemas: dict[str, list[str]] = {svc: [] for svc in self.todos}
+        for svc in self.todos:
             prob = problemas[svc]
             for mt in self.inspecao[svc].get("Mounts") or []:
                 tipo = str(mt.get("Type", ""))
@@ -543,7 +561,7 @@ class _Verificador:
             if len(quem) > 1:
                 for svc in quem:
                     problemas[svc].append(f"volume {nome} compartilhado entre {sorted(quem)}")
-        for svc in TODOS:
+        for svc in self.todos:
             if problemas[svc]:
                 self.reg("A0.4", "FALHOU", f"{svc}: {'; '.join(problemas[svc])}")
             else:
@@ -575,7 +593,7 @@ class _Verificador:
                 self.reg("A0.4", "OK", f"{svc}: controle positivo, o dono lê a própria marca")
             else:
                 self.reg("A0.4", "FALHOU", f"{svc}: controle positivo falhou, o dono não leu a própria marca")
-        for svc in VAZIOS:
+        for svc in self.vazios:
             comando = ["find", "/", "-path", "/proc", "-prune", "-o", "-path", "/sys", "-prune"]
             comando += ["-o", "-name", "marca-*", "-print"]
             r = self.exec_(self.ct(svc), comando, 120)
@@ -598,7 +616,7 @@ class _Verificador:
 
     # --- escutas e alcance -------------------------------------------------------------------------
     def armar_escutas(self) -> None:
-        for svc in VAZIOS:
+        for svc in self.vazios:
             if svc in REAIS:
                 continue  # o serviço real escuta sozinho; imagem sem nc/sh de teste
             r = self.docker(["exec", "-d", self.ct(svc), "timeout", "900", "sh", "-c", ESCUTA])
@@ -620,7 +638,7 @@ class _Verificador:
 
     def a06b(self, aceite: str, rot: str) -> None:
         ips: dict[str, list[str]] = {}
-        for svc in TODOS:
+        for svc in self.todos:
             redes = (self.inspecao[svc].get("NetworkSettings") or {}).get("Networks") or {}
             nomes = {k[len(PREFIXO_REDE) :] if k.startswith(PREFIXO_REDE) else k for k in redes}
             ips[svc] = [str(v["IPAddress"]) for v in redes.values() if v.get("IPAddress")]
@@ -630,15 +648,15 @@ class _Verificador:
                 msg = f"{svc}: redes {sorted(nomes)} != esperadas {sorted(ESPERADAS[svc])}"
                 self.reg(aceite, "FALHOU", msg, rot)
         redes_ip: dict[str, dict[str, str]] = {}
-        for svc in TODOS:
+        for svc in self.todos:
             redes = (self.inspecao[svc].get("NetworkSettings") or {}).get("Networks") or {}
             redes_ip[svc] = {
                 _sem_prefixo(k): str(v["IPAddress"]) for k, v in redes.items() if v.get("IPAddress")
             }
-        for cli in VAZIOS:
+        for cli in self.vazios:
             ok = True
             alcanca: list[str] = []
-            for alvo in [s for s in TODOS if s != cli]:
+            for alvo in [s for s in self.todos if s != cli]:
                 previsto = bool(ESPERADAS[cli] & ESPERADAS[alvo])
                 if alvo in REAIS:
                     ok = self.a06b_real(aceite, rot, cli, alvo, redes_ip[alvo]) and ok
@@ -692,7 +710,8 @@ class _Verificador:
         base = ["-sS", "--connect-timeout", "5", "--max-time", "15", "-o", "/dev/null"]
         base += ["-w", "%{http_code}"]
         extras = {"env": [], "x": ["-x", URL_PROXY], "sem": ["--noproxy", "*"]}
-        casos = [*CASOS_EGRESS, *[(svc, "https://1.1.1.1", "sem", False) for svc in VAZIOS]]
+        casos = [c for c in CASOS_EGRESS if c[0] in self.todos]
+        casos += [(svc, "https://1.1.1.1", "sem", False) for svc in self.vazios]
         for svc, url, modo, deve in casos:
             r = self.curl_em(self.ct(svc), [*base, *extras[modo], url], 30)
             passou = r.rc == 0
@@ -807,7 +826,7 @@ class _Verificador:
 
     # --- A0.7 --------------------------------------------------------------------------------------
     def a07(self) -> None:
-        for svc in TODOS:
+        for svc in self.todos:
             politica = ((self.inspecao[svc].get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name")
             if politica == "unless-stopped":
                 self.reg("A0.7", "OK", f"{svc}: restart=unless-stopped")
@@ -855,7 +874,7 @@ class _Verificador:
         esperado = 0
         while True:
             todos = True
-            for svc in TODOS:
+            for svc in self.todos:
                 r = self.docker(["inspect", "--format", "{{.State.Health.Status}}", self.ct(svc)], 30)
                 if r.saida.strip() != "healthy":
                     todos = False

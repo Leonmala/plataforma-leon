@@ -6,6 +6,12 @@
 // O teste tests/blindagem.test.ts cria o socket real da versão fixada (sem rede) e FALHA se aparecer função
 // não classificada aqui, ou se uma entrada desta lista deixar de existir no socket.
 //
+// Envio (só o mensageiro): por padrão `sendMessage` é bloqueada como as demais. O mensageiro passa uma
+// `AllowlistEnvio` em `opcoes.envio` e, a cada envio legítimo, abre uma permissão de destino (`permitir`) só durante
+// aquela chamada. Mesmo assim só passa `sendMessage(jid, { text, linkPreview: null })`, sem 3º argumento: nada de
+// mídia, menção, edição, reação nem pré-visualização de link (que faria o container buscar a URL).
+// O arquivador não passa `envio`, logo continua sem poder enviar nada.
+//
 // Limite conhecido: a blindagem cobre o que o NOSSO código chama. Chamadas internas do Baileys (por
 // exemplo, o recibo de entrega automático ao receber mensagem) usam funções internas e não passam por aqui.
 import type { Logger } from "./log.js";
@@ -229,9 +235,35 @@ export interface Contagem {
   porFuncao: Record<string, number>;
 }
 
+/**
+ * Lista de destinos de envio liberados AGORA (allowlist dinâmica). Cada `permitir` abre uma permissão e devolve a
+ * função que a fecha; duas permissões simultâneas para o mesmo destino se contam. Comparação exata do JID.
+ */
+export class AllowlistEnvio {
+  private readonly ativos = new Map<string, number>();
+
+  permitir(destino: string): () => void {
+    this.ativos.set(destino, (this.ativos.get(destino) ?? 0) + 1);
+    let aberta = true;
+    return () => {
+      if (!aberta) return;
+      aberta = false;
+      const restante = (this.ativos.get(destino) ?? 1) - 1;
+      if (restante <= 0) this.ativos.delete(destino);
+      else this.ativos.set(destino, restante);
+    };
+  }
+
+  permite(destino: unknown): boolean {
+    return typeof destino === "string" && (this.ativos.get(destino) ?? 0) > 0;
+  }
+}
+
 export interface OpcoesBlindagem {
   aoBloquear?: (info: InfoBloqueio) => void;
   log?: Logger;
+  /** Só o mensageiro: libera `sendMessage` de texto puro para os destinos abertos nesta allowlist. */
+  envio?: AllowlistEnvio;
 }
 
 /** Devolve o motivo do bloqueio ou null se a chamada condicional pode seguir. */
@@ -245,6 +277,31 @@ function condicional(nome: string, args: unknown[]): string | null {
     return `recibo de leitura (${tipo})`;
   }
   return "tipo de recibo desconhecido";
+}
+
+/** Valor de uma propriedade própria de dados (sem executar getter); undefined se não existir. */
+function propriedadeDeDados(o: object, nome: string): { valor: unknown } | undefined {
+  const d = Object.getOwnPropertyDescriptor(o, nome);
+  return d && "value" in d ? { valor: d.value } : undefined;
+}
+
+/** Devolve o motivo do bloqueio de `sendMessage` ou null se é texto puro para destino liberado. */
+function motivoEnvio(envio: AllowlistEnvio, args: unknown[]): string | null {
+  if (args.length !== 2) return "sendMessage só aceita (jid, conteúdo), sem opções";
+  const [jid, conteudo] = args;
+  if (!envio.permite(jid)) return "destino de envio não autorizado";
+  if (typeof conteudo !== "object" || conteudo === null || Object.getPrototypeOf(conteudo) !== Object.prototype) {
+    return "conteúdo de envio inválido";
+  }
+  const chaves = Reflect.ownKeys(conteudo);
+  if (chaves.length !== 2 || !chaves.includes("text") || !chaves.includes("linkPreview")) {
+    return "só texto puro é permitido no envio";
+  }
+  const texto = propriedadeDeDados(conteudo, "text");
+  const preview = propriedadeDeDados(conteudo, "linkPreview");
+  if (typeof texto?.valor !== "string" || texto.valor === "") return "texto de envio inválido";
+  if (preview?.valor !== null) return "pré-visualização de link não permitida (linkPreview deve ser null)";
+  return null;
 }
 
 /**
@@ -273,6 +330,14 @@ export function blindar<S extends object>(
     if (typeof valor !== "function") return valor;
     const original = valor as Fn;
     if (SET_PERMITIDAS.has(nome)) return original;
+    const envio = opcoes.envio;
+    if (nome === "sendMessage" && envio) {
+      return (...args: unknown[]): unknown => {
+        const motivo = motivoEnvio(envio, args);
+        if (motivo !== null) throw bloquear(nome, motivo);
+        return original(...args);
+      };
+    }
     if (SET_CONDICIONAIS.has(nome)) {
       return (...args: unknown[]): unknown => {
         const motivo = condicional(nome, args);

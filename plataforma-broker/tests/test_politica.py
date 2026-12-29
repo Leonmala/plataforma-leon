@@ -39,7 +39,7 @@ def test_whatsapp_omitido_nega_tudo(tmp_path: Path) -> None:
 
 
 INVALIDAS = {
-    "chave_desconhecida_topo": "agente: x\nferramentas: [wa_search]\ngmail: {}\n",
+    "chave_desconhecida_topo": "agente: x\nferramentas: [wa_search]\ncalendario: {}\n",
     "chave_desconhecida_whatsapp": "agente: x\nferramentas: [wa_search]\nwhatsapp:\n  tudo: true\n",
     "ferramenta_desconhecida": "agente: x\nferramentas: [wa_search, mail_send]\n",
     "ferramentas_ausente": "agente: x\n",
@@ -167,9 +167,11 @@ def test_gmail_invalido_levanta(tmp_path: Path, caso: str) -> None:
         carregar_politica(_gravar(tmp_path, "x.yaml", GMAIL_INVALIDAS[caso]))
 
 
-def test_politica_real_do_mkt_powerdente_carrega_com_gmail() -> None:
+def test_politica_real_do_mkt_powerdente_carrega_com_gmail_e_escrita() -> None:
     real = Path(__file__).resolve().parents[2] / "plataforma-infra" / "deploy" / "politicas"
     p = carregar_politicas(real)["mkt-powerdente"]
-    assert set(p.ferramentas) == {"wa_conversas", "wa_search", "wa_thread", "mail_search", "mail_thread"}
+    leitura = {"wa_conversas", "wa_search", "wa_thread", "mail_search", "mail_thread"}
+    assert set(p.ferramentas) == leitura | {"wa_enviar", "mail_enviar", "minhas_pendentes"}
+    assert p.escrita_whatsapp is True and p.escrita_email is True
     assert p.gmail_dominios == ("powerdent.com.br", "auaha.com.br")
     assert p.grupos_com_privados_por_nome == ("Power Communication",)
