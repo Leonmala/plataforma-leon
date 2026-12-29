@@ -1,0 +1,6 @@
+nome: mkt-powerdente
+descricao: "Assistente de marketing da Powerdente (agente de teste 1): lê o grupo Power Communication e os e-mails do Leon com a Powerdent e a Auaha, só leitura."
+modelo: {provider: anthropic, default: claude-sonnet-5-5}
+memoria: {ligada: true, perfil_usuario: false}
+vault: {ligado: false}   # liga junto com as ferramentas vault_* na política (Peça 2: vault por agente)
+plataformas: [telegram]  # canal antes do chip (um bot por agente); whatsapp entra com o chip

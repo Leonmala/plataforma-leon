@@ -1,0 +1,4 @@
+versao: 1
+# Ordem = ordem de aplicação. Cada agente precisa de pasta em agentes/<nome>/ e de política em
+# plataforma-infra/deploy/politicas/<nome>.yaml (e vice-versa).
+agentes: [mkt-powerdente]
