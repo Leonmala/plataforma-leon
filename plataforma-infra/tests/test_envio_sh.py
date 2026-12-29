@@ -1,9 +1,9 @@
 """Testes do deploy/envio.sh com `docker` falso no PATH (nada de docker nem rede reais).
 
-Como em test_wa_mvp_sh.py: o docker falso registra as chamadas (CHAMADAS) e EXECUTA de verdade o script `sh -c`
-que o deploy manda para o container descartável (os pontos /dest-* viram pastas de teste e o chown é falso).
-Assim o conteúdo, o modo 0600, o formato e o pareamento dos 4 tokens são provados, não só a ordem das chamadas.
-Nenhum token pode aparecer na saída do script nem nas chamadas registradas.
+Como em test_wa_mvp_sh.py: o docker falso registra as chamadas (CHAMADAS) e EXECUTA de verdade o script
+`sh -c` que o deploy manda para o container descartável (os pontos /dest-* viram pastas de teste e o chown é
+falso). Assim o conteúdo, o modo 0600, o formato e o pareamento dos 4 tokens são provados, não só a ordem das
+chamadas. Nenhum token pode aparecer na saída do script nem nas chamadas registradas.
 """
 
 from __future__ import annotations
@@ -298,9 +298,13 @@ def test_arquivo_faltando_regenera_o_conjunto_inteiro(amb: Ambiente) -> None:
 
 
 # --- verificador aguardando o chip
+def _env_sem(chave: str) -> str:
+    return "".join(ln for ln in ENV_COMPLETO.splitlines(keepends=True) if not ln.startswith(chave))
+
+
 @pytest.mark.parametrize("faltando", ["GRUPO_APROVACOES", "LEON_LID", "CHIP_JIDS"])
 def test_sem_dados_do_chip_sobe_so_o_broker_e_avisa(amb: Ambiente, faltando: str) -> None:
-    amb.escrever_env("".join(ln for ln in ENV_COMPLETO.splitlines(keepends=True) if not ln.startswith(faltando)))
+    amb.escrever_env(_env_sem(faltando))
     r = amb.rodar()
     assert r.returncode == 0, saida(r)
     assert "verificador aguardando o chip (GRUPO_APROVACOES/CHIP_JIDS)" in r.stdout
@@ -327,7 +331,7 @@ def test_mensageiro_so_sobe_com_chip_e_com_o_profile(amb: Ambiente) -> None:
 
 def test_mensageiro_com_chip_exige_numero_do_chip_e_grupo(amb: Ambiente) -> None:
     for chave in ("CHIP_NUMERO", "GRUPO_APROVACOES"):
-        amb.escrever_env("".join(ln for ln in ENV_COMPLETO.splitlines(keepends=True) if not ln.startswith(chave)))
+        amb.escrever_env(_env_sem(chave))
         r = amb.rodar("--chip")
         assert r.returncode == 1 and chave in r.stderr, (chave, saida(r))
         assert not amb.teve("--profile chip up")
