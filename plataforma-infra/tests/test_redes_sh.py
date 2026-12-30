@@ -30,6 +30,7 @@ FALSO_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$CHAMADAS"
 if [ "$1" = compose ]; then
   shift 7
+  if [ "${1:-}" = "--profile" ]; then shift 2; fi
   sub="$1"
   shift
   case "$sub" in
@@ -328,3 +329,12 @@ def test_hermes_que_nao_estava_na_net_mcp_nao_e_conectado(amb: Ambiente) -> None
     r = amb.rodar(FAKE_DISC_RC="1")
     assert r.returncode == 0, saida(r)
     assert not amb.teve("network connect")
+
+
+def test_religar_ativa_o_profile_chip_para_o_mensageiro(amb: Ambiente) -> None:
+    """G10 #34 (DeepSeek): sem `--profile chip` o mensageiro derrubado pelo down não voltaria."""
+    amb.rede("net-aprov", "10.231.12.0/24| ")
+    r = amb.rodar(FAKE_SERVICOS="mensageiro arquivador")
+    assert r.returncode == 0 and "AVISO" not in r.stdout, saida(r)
+    assert amb.teve("--profile chip up -d --no-build mensageiro")
+    assert amb.teve("--profile chip up -d --no-build arquivador")

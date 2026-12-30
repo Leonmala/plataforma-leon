@@ -80,13 +80,15 @@ reconciliar_redes() {
   REDES_RECRIADAS=1
 }
 
-# Chamar DEPOIS do broker saudável: devolve o que a recriação derrubou (sem rebuild; falha só avisa).
+# Chamar DEPOIS do up do broker (também quando ele falha, antes do erro): devolve o que a recriação derrubou
+# (sem rebuild; falha só avisa). Sem isso uma falha do broker deixaria o projeto parado e o Hermes fora da net-mcp.
 religar_apos_redes() {
   [ "$REDES_RECRIADAS" -eq 1 ] || return 0
   local svc
   for svc in "${SERVICOS_ANTES[@]+"${SERVICOS_ANTES[@]}"}"; do
     [ -n "$svc" ] || continue
-    if dc up -d --no-build "$svc" >/dev/null 2>&1; then
+    # --profile chip: o mensageiro (profiles: [chip]) também volta se estava de pé; só o serviço citado sobe
+    if dc --profile chip up -d --no-build "$svc" >/dev/null 2>&1; then
       info "religado: $svc"
     else
       info "AVISO: não religuei $svc (suba pelo deploy dele)"

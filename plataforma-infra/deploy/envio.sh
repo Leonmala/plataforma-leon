@@ -161,6 +161,7 @@ subir_broker() {
   reconciliar_redes
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
+    religar_apos_redes
     erro "o broker não ficou saudável (últimas linhas do log acima)."
   fi
   info "broker saudável (/interno só na net-aprov)"

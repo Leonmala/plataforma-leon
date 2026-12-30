@@ -39,6 +39,7 @@ cont() {
 if [ "$1" = compose ]; then
   if [ "${2:-}" = version ]; then echo "${FAKE_COMPOSE_VERSAO:-2.29.7}"; exit 0; fi
   shift 7
+  if [ "${1:-}" = "--profile" ]; then shift 2; fi
   sub="$1"
   shift
   case "$sub" in
@@ -550,6 +551,15 @@ def test_broker_que_nao_fica_saudavel_aborta_antes_dos_tokens(amb: Ambiente) -> 
     assert r.returncode == 1 and "broker" in r.stderr, saida(r)
     assert "broker: erro de partida" in r.stdout
     assert not any("token emitir" in ln for ln in amb.linhas())
+
+
+def test_broker_que_falha_depois_de_recriar_as_redes_devolve_o_que_derrubou(amb: Ambiente) -> None:
+    """G10 #34 (DeepSeek): sem isso o projeto ficava parado e o Hermes fora da net-mcp."""
+    r = amb.rodar(FAKE_UP_BROKER_RC="1", FAKE_REDE_VELHA="net-ingest")
+    assert r.returncode == 1 and "broker" in r.stderr, saida(r)
+    up = amb.indice("--wait-timeout 180 broker")
+    assert up < amb.indice("up -d --no-build arquivador")
+    assert up < amb.indice("network connect plataforma_net-mcp hermes-agent")
 
 
 def test_mostra_o_codigo_e_a_instrucao(amb: Ambiente) -> None:

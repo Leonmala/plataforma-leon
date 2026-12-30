@@ -387,6 +387,15 @@ def test_broker_nao_saudavel_aborta_sem_subir_o_verificador(amb: Ambiente) -> No
     assert not amb.teve("--wait-timeout 120 verificador")
 
 
+def test_broker_que_falha_depois_de_recriar_as_redes_devolve_o_que_derrubou(amb: Ambiente) -> None:
+    """G10 #34 (DeepSeek): sem isso o projeto ficava parado e o Hermes fora da net-mcp."""
+    r = amb.rodar(FAKE_UP_BROKER_RC="1", FAKE_REDE_VELHA="net-mcp")
+    assert r.returncode == 1 and "broker não ficou saudável" in r.stderr, saida(r)
+    up = amb.indice("--wait-timeout 180 broker")
+    assert up < amb.indice("up -d --no-build arquivador")
+    assert up < amb.indice("network connect plataforma_net-mcp hermes-agent")
+
+
 def test_verificador_nao_saudavel_aborta_com_log(amb: Ambiente) -> None:
     r = amb.rodar(FAKE_UP_VERIFICADOR_RC="1")
     assert r.returncode == 1 and "verificador não ficou saudável" in r.stderr, saida(r)
