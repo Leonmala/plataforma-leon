@@ -463,6 +463,20 @@ def test_envio_ip_fixo_ocupado_por_estranho_falha_antes_de_remover_qualquer_cois
     assert (amb.estado / "redes" / REDE_MCP).read_text() == "hermes-agent 10.231.10.2/24\n"
 
 
+def test_envio_broker_falhou_mesmo_assim_devolve_arquivador_e_hermes(amb: Ambiente) -> None:
+    # liberar_ips_fixos tirou o arquivador e o Hermes: se o broker não sobe, os dois voltam antes do erro
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.2")
+    amb.ocupa(REDE_INGEST, "plataforma-arquivador-1", "10.231.11.2")
+    amb.rotula("plataforma-arquivador-1", "arquivador")
+    r = amb.rodar(FAKE_UP_BROKER_RC="1")
+    assert r.returncode == 1 and "broker não ficou saudável" in r.stderr, saida(r)
+    i_broker = amb.indice("--wait-timeout 180 broker")
+    assert amb.indice("up -d --no-build arquivador", i_broker) > i_broker
+    conecta = "network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent"
+    assert amb.indice(conecta, i_broker) > i_broker
+    assert sum("up -d --no-build arquivador" in ln for ln in amb.linhas()) == 1
+
+
 def test_envio_dono_certo_no_ip_certo_nao_remove_nem_desconecta(amb: Ambiente) -> None:
     amb.ocupa(REDE_MCP, "plataforma-broker-1", "10.231.10.2")
     amb.rotula("plataforma-broker-1", "broker")

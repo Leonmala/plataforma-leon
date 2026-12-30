@@ -91,9 +91,18 @@ religar_liberados() {
       info "$svc tem profile: não é religado aqui"
       continue
     fi
+    ja_subiu "$svc" # idempotente: uma 2ª chamada não sobe de novo
     dc up -d --no-build "$svc" >/dev/null || erro "não consegui religar $svc."
     info "$svc religado"
   done
+}
+
+# Devolve o que liberar_ips_fixos tirou do ar (serviços e o Hermes na net-mcp). Chamado logo depois do `up` do
+# broker, com ou sem sucesso: o arquivador e o Hermes não ficam fora se um passo seguinte falhar.
+devolver_liberados() {
+  religar_liberados
+  [ "$HERMES_DESCONECTADO" -eq 0 ] || conectar_hermes_mcp
+  HERMES_DESCONECTADO=0
 }
 
 # Põe o Hermes da Marina na net-mcp com o IP fixo 10.231.10.10 (idempotente). Se estiver em outro IP, reconecta.

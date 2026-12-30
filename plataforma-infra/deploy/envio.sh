@@ -168,10 +168,14 @@ subir_broker() {
   passo 5 "Recriando o broker (política e tokens são lidos só na partida)"
   liberar_ips_fixos
   ja_subiu broker
+  ja_subiu verificador # sobe no passo 6, só com as chaves do chip
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
+    devolver_liberados
     erro "o broker não ficou saudável (últimas linhas do log acima)."
   fi
+  # o arquivador (e outros que o liberar_ips_fixos tirou do IP fixo) volta; o Hermes volta ao IP 10.231.10.10
+  devolver_liberados
   info "broker saudável (/interno só na net-aprov)"
 }
 
@@ -234,9 +238,6 @@ main() {
   copiar_politica
   subir_broker
   subir_verificador
-  # o arquivador (e outros que o liberar_ips_fixos tirou do IP fixo) volta; o Hermes volta ao IP 10.231.10.10
-  religar_liberados
-  [ "$HERMES_DESCONECTADO" -eq 0 ] || conectar_hermes_mcp
   subir_mensageiro
   resumo
 }

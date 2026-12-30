@@ -259,10 +259,15 @@ subir_broker() {
   passo 5 "Recriando o broker (tokens e políticas são lidos só na partida; /admin na net-casa)"
   liberar_ips_fixos
   ja_subiu broker
+  ja_subiu casa-gestor       # passo 6
+  ja_subiu hermes-operadores # passo 7
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
+    devolver_liberados
     erro "o broker não ficou saudável (últimas linhas do log acima)."
   fi
+  # o arquivador volta já aqui e o Hermes volta à net-mcp: um passo seguinte que falhe não os deixa fora
+  devolver_liberados
   info "broker saudável"
 }
 
@@ -332,7 +337,6 @@ main() {
   subir_broker
   subir_gestor
   subir_casa
-  religar_liberados
   gravar_token_status
   esperar_status
   resumo
