@@ -65,7 +65,9 @@ if [ "$1" = compose ]; then
       exit 0 ;;
     rm|down) exit 0 ;;
     logs) echo "log falso do serviço"; exit 0 ;;
-    ps) echo "NAME STATUS"; echo "plataforma-broker-1 Up (healthy)"; exit 0 ;;
+    ps)
+      if [ "${1:-}" = --services ]; then echo arquivador; exit 0; fi
+      echo "NAME STATUS"; echo "plataforma-broker-1 Up (healthy)"; exit 0 ;;
   esac
   echo "compose não previsto: $sub $*" >&2
   exit 99
@@ -75,9 +77,24 @@ case "$1 ${2:-}" in
   "volume create") exit 0 ;;
   "network inspect")
     [ -z "${FAKE_SEM_REDE:-}" ] || exit 1
-    echo "${FAKE_SUBNET_APROV:-10.231.12.0/24 }"
-    exit 0 ;;
+    r="${*: -1}"
+    case "$*" in
+      *Containers*) echo "${FAKE_OCUPANTES:-}"; exit 0 ;;
+      *IPAM*)
+        case "$r" in
+          *net-mcp) o=10 ;; *net-ingest) o=11 ;;
+          *net-aprov) o=12 ;; *net-casa) o=13 ;; *) o=99 ;;
+        esac
+        if [ "${r#plataforma_}" = "${FAKE_REDE_VELHA:-}" ]; then
+          echo "10.231.$o.0/24| "
+        else
+          echo "10.231.$o.0/24|10.231.$o.128/25 "
+        fi
+        exit 0 ;;
+    esac
+    exit 1 ;;
   "network rm") exit "${FAKE_REDE_RM_RC:-0}" ;;
+  "network disconnect" | "network connect") exit 0 ;;
   "run --rm")
     n="$(cont run)"
     mapa=""
@@ -164,6 +181,7 @@ def amb(tmp_path: Path) -> Ambiente:
     shutil.copy(RAIZ / ".gitignore", raiz / ".gitignore")
     shutil.copy(INFRA / "compose.yaml", infra / "compose.yaml")
     shutil.copy(INFRA / "deploy" / "envio.sh", infra / "deploy" / "envio.sh")
+    shutil.copy(INFRA / "deploy" / "redes.sh", infra / "deploy" / "redes.sh")
     shutil.copytree(INFRA / "deploy" / "politicas", infra / "deploy" / "politicas")
     subprocess.run(["git", "init", "-q", str(raiz)], check=True, capture_output=True, timeout=30)
     binarios = tmp_path / "bin"
@@ -375,18 +393,33 @@ def test_verificador_nao_saudavel_aborta_com_log(amb: Ambiente) -> None:
     assert amb.teve("logs --no-color --tail 40 verificador")
 
 
-def test_rede_aprov_antiga_e_removida_antes_de_subir(amb: Ambiente) -> None:
-    r = amb.rodar(FAKE_SUBNET_APROV="172.20.0.0/16 ")
+@pytest.mark.parametrize("rede", ["net-aprov", "net-mcp", "net-ingest", "net-casa"])
+def test_rede_sem_faixa_dinamica_e_recriada_antes_do_broker(amb: Ambiente, rede: str) -> None:
+    r = amb.rodar(FAKE_REDE_VELHA=rede)
     assert r.returncode == 0, saida(r)
-    i_rm = amb.indice("rm -sf verificador mensageiro")
-    assert i_rm < amb.indice("network rm plataforma_net-aprov") < amb.indice("--wait-timeout 180 broker")
+    d = amb.indice("network disconnect -f plataforma_net-mcp hermes-agent")
+    baixa = amb.indice(" down --remove-orphans", d)
+    up = amb.indice("--wait-timeout 180 broker", baixa)
+    assert not any(" -v" in ln or "--volumes" in ln for ln in amb.linhas() if " down" in ln)
+    # o envio não liga o Hermes à net-mcp por conta própria: devolve o que a recriação desligou
+    assert up < amb.indice("up -d --no-build arquivador")
+    assert up < amb.indice("network connect plataforma_net-mcp")
 
 
-def test_rede_aprov_correta_ou_inexistente_nao_e_mexida(amb: Ambiente) -> None:
+def test_caso_do_host_ip_fixo_do_broker_ocupado(amb: Ambiente) -> None:
+    """pedido 008: o Hermes da Marina segurava 10.231.10.2 e o arquivador 10.231.11.2 (Address in use)."""
+    ocupantes = "hermes-webui-ilfv-hermes-agent-1=10.231.10.2/24 plataforma-arquivador-1=10.231.11.2/24"
+    r = amb.rodar(FAKE_OCUPANTES=ocupantes, HERMES_CONTAINER="hermes-webui-ilfv-hermes-agent-1")
+    assert r.returncode == 0, saida(r)
+    baixa = amb.indice("network disconnect -f plataforma_net-mcp hermes-webui-ilfv-hermes-agent-1")
+    assert baixa < amb.indice(" down --remove-orphans") < amb.indice("--wait-timeout 180 broker")
+
+
+def test_redes_corretas_ou_inexistentes_nao_sao_mexidas(amb: Ambiente) -> None:
     assert amb.rodar().returncode == 0
-    assert not amb.teve("network rm") and not amb.teve("rm -sf")
+    assert not amb.teve("network rm") and not amb.teve(" down") and not amb.teve("network disconnect")
     assert amb.rodar(FAKE_SEM_REDE="1").returncode == 0
-    assert not amb.teve("network rm") and not amb.teve("rm -sf")
+    assert not amb.teve("network rm") and not amb.teve(" down") and not amb.teve("network disconnect")
 
 
 def test_falha_ao_gerar_tokens_aborta_antes_de_subir_qualquer_coisa(amb: Ambiente) -> None:

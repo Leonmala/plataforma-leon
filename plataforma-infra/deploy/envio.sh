@@ -5,9 +5,9 @@
 #   cd /caminho/do/clone && git pull && bash plataforma-infra/deploy/envio.sh [--chip]
 #
 # O que faz (idempotente; rodar de novo reaplica tudo e recria broker e verificador):
-#   1 confere docker/compose e o .env     2 acerta volumes e a rede net-aprov   3 gera os 4 tokens internos
-#   4 copia a política do mkt-powerdente  5 sobe o broker (recreate)            6 sobe o verificador
-#   7 (só com --chip) sobe o mensageiro    8 resumo (docker compose ps)
+#   1 confere docker/compose e o .env     2 acerta os volumes                   3 gera os 4 tokens internos
+#   4 copia a política do mkt-powerdente  5 confere as redes (redes.sh) e sobe o broker (recreate)
+#   6 sobe o verificador                  7 (só com --chip) sobe o mensageiro    8 resumo (docker compose ps)
 #
 # Tokens (arquivos 0600 nos volumes, dono certo; nunca na tela, em variável do host ou em arquivo do host):
 #   T_INTERNO     broker/interno-token        = verificador/broker-token     (verificador -> /interno do broker)
@@ -31,8 +31,8 @@ PROJETO="plataforma"
 VOL_BROKER="${PROJETO}_broker-dados"
 VOL_VERIFICADOR="${PROJETO}_verificador-dados"
 VOL_MENSAGEIRO="${PROJETO}_mensageiro-sessao"
-REDE_APROV="${PROJETO}_net-aprov"
-SUBREDE_APROV="10.231.12.0/24"
+# shellcheck disable=SC2034  # usado por redes.sh (tirar/devolver o Hermes da net-mcp ao recriar as redes)
+HERMES="${HERMES_CONTAINER:-hermes-agent}"
 ROTACIONAR_TOKENS="${ROTACIONAR_TOKENS:-0}"
 COM_CHIP=0
 IMAGEM_AUX=""
@@ -46,6 +46,9 @@ erro() {
 
 DC=(docker compose -p "$PROJETO" --project-directory "$INFRA" -f "$COMPOSE")
 dc() { "${DC[@]}" "$@"; }
+
+# shellcheck source=redes.sh
+source "$AQUI/redes.sh"
 
 # Container descartável (imagem do compose, já fixada por digest) como root, sem rede, só com as capabilities de
 # chown/gravar: os serviços têm cap_drop ALL e não conseguem acertar o dono do próprio volume. Stdin vai para o script.
@@ -98,20 +101,12 @@ verificar_ambiente() {
 }
 
 preparar_volumes_e_rede() {
-  passo 2 "Acertando volumes e a rede net-aprov"
+  passo 2 "Acertando os volumes"
   garantir_volume "$VOL_BROKER"
   garantir_volume "$VOL_VERIFICADOR"
   garantir_volume "$VOL_MENSAGEIRO"
-  # A net-aprov da fase 0 não tinha sub-rede fixa (só os placeholders usavam): derruba SÓ eles e a rede velha,
-  # sem tocar nos demais serviços; o `up` recria a rede com os IPs fixos.
-  local sub
-  sub="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$REDE_APROV" 2>/dev/null || true)"
-  if [ -n "$sub" ] && [[ "$sub" != *"$SUBREDE_APROV"* ]]; then
-    info "net-aprov antiga (sem a sub-rede $SUBREDE_APROV): removendo verificador/mensageiro e a rede"
-    dc rm -sf verificador mensageiro >/dev/null || erro "não consegui remover os serviços antigos da net-aprov."
-    docker network rm "$REDE_APROV" >/dev/null || erro "não consegui remover a rede antiga $REDE_APROV."
-  fi
-  info "volumes prontos; net-aprov $SUBREDE_APROV"
+  # as redes com IP fixo (net-aprov incluída) são conferidas no passo 5, logo antes do broker (deploy/redes.sh)
+  info "volumes prontos"
 }
 
 # Roda DENTRO do container descartável; /dest-* são os volumes. Só imprime "mantidos" ou "gerados".
@@ -163,11 +158,13 @@ copiar_politica() {
 
 subir_broker() {
   passo 5 "Recriando o broker (política e tokens são lidos só na partida)"
+  reconciliar_redes
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
     erro "o broker não ficou saudável (últimas linhas do log acima)."
   fi
   info "broker saudável (/interno só na net-aprov)"
+  religar_apos_redes
 }
 
 subir_verificador() {
