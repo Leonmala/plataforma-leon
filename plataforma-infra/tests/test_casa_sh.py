@@ -44,6 +44,7 @@ cont() {
 if [ "$1" = compose ]; then
   if [ "${2:-}" = version ]; then echo "${FAKE_COMPOSE_VERSAO:-2.29.7}"; exit 0; fi
   shift 7
+  if [ "${1:-}" = "--profile" ]; then shift 2; fi
   sub="$1"
   shift
   case "$sub" in
@@ -55,7 +56,10 @@ if [ "$1" = compose ]; then
       esac
       exit 0 ;;
     logs) echo "log falso do serviço"; exit 0 ;;
-    ps) echo "NAME STATUS"; echo "plataforma-casa-gestor-1 Up (healthy)"; exit 0 ;;
+    down) exit 0 ;;
+    ps)
+      if [ "${1:-}" = --services ]; then echo arquivador; exit 0; fi
+      echo "NAME STATUS"; echo "plataforma-casa-gestor-1 Up (healthy)"; exit 0 ;;
     exec)
       cont exec > /dev/null
       [ -z "${FAKE_STATUS_RC:-}" ] || exit "$FAKE_STATUS_RC"
@@ -69,6 +73,24 @@ case "$1 ${2:-}" in
   "volume inspect") exit "${FAKE_VOLUME_RC:-0}" ;;
   "volume create") exit 0 ;;
   "network connect") exit "${FAKE_CONNECT_RC:-0}" ;;
+  "network disconnect") exit 0 ;;
+  "network inspect")
+    r="${*: -1}"
+    case "$*" in
+      *Containers*) echo "${FAKE_OCUPANTES:-}"; exit 0 ;;
+      *IPAM*)
+        case "$r" in
+          *net-mcp) o=10 ;; *net-ingest) o=11 ;;
+          *net-aprov) o=12 ;; *net-casa) o=13 ;; *) o=99 ;;
+        esac
+        if [ "${r#plataforma_}" = "${FAKE_REDE_VELHA:-}" ]; then
+          echo "10.231.$o.0/24| "
+        else
+          echo "10.231.$o.0/24|10.231.$o.128/25 "
+        fi
+        exit 0 ;;
+    esac
+    exit 1 ;;
   "inspect -f")
     case "$3" in
       *State.Running*)
@@ -173,6 +195,7 @@ def amb(tmp_path: Path) -> Ambiente:
     (infra / "deploy").mkdir(parents=True)
     shutil.copy(INFRA / "compose.yaml", infra / "compose.yaml")
     shutil.copy(INFRA / "deploy" / "casa.sh", infra / "deploy" / "casa.sh")
+    shutil.copy(INFRA / "deploy" / "redes.sh", infra / "deploy" / "redes.sh")
     binarios = tmp_path / "bin"
     binarios.mkdir()
     corpos = (
@@ -313,6 +336,22 @@ def test_chown_com_o_uid_da_casa_e_do_broker(amb: Ambiente) -> None:
     assert amb.rodar(*completo(amb)).returncode == 0
     chowns = " ".join(ln for ln in amb.linhas() if ln.startswith("chown"))
     assert "10006:10006" in chowns and "10001:10001" in chowns
+
+
+def test_ip_fixo_do_gestor_ocupado_recria_as_redes_antes_do_broker(amb: Ambiente) -> None:
+    """pedido 008: o placeholder antigo do hermes-operadores segurava 10.231.10.3 (IP fixo do casa-gestor)."""
+    r = amb.rodar(*completo(amb), FAKE_OCUPANTES="plataforma-hermes-operadores-1=10.231.10.3/24")
+    assert r.returncode == 0, saida(r)
+    baixa = amb.indice(" down --remove-orphans")
+    i_broker = amb.indice("--force-recreate --wait --wait-timeout 180 broker", baixa)
+    assert i_broker < amb.indice("up -d --no-build arquivador")
+    assert i_broker < amb.indice("--wait-timeout 180 casa-gestor")
+    assert not any(" -v" in ln or "--volumes" in ln for ln in amb.linhas() if " down" in ln)
+
+
+def test_redes_em_ordem_nao_derrubam_o_projeto(amb: Ambiente) -> None:
+    assert amb.rodar(*completo(amb)).returncode == 0
+    assert not amb.teve(" down") and not amb.teve("network disconnect")
 
 
 def test_nenhum_segredo_aparece_na_saida_nem_nas_chamadas(amb: Ambiente) -> None:
@@ -490,6 +529,15 @@ def test_broker_nao_saudavel_aborta_sem_subir_o_gestor(amb: Ambiente) -> None:
     r = amb.rodar(*completo(amb), FAKE_UP_BROKER_RC="1")
     assert r.returncode == 1 and "broker não ficou saudável" in r.stderr, saida(r)
     assert not amb.teve("--wait-timeout 180 casa-gestor")
+
+
+def test_broker_que_falha_depois_de_recriar_as_redes_devolve_o_que_derrubou(amb: Ambiente) -> None:
+    """G10 #34 (DeepSeek): sem isso o projeto ficava parado e o Hermes fora da net-mcp."""
+    r = amb.rodar(*completo(amb), FAKE_UP_BROKER_RC="1", FAKE_REDE_VELHA="net-casa")
+    assert r.returncode == 1 and "broker não ficou saudável" in r.stderr, saida(r)
+    up = amb.indice("--wait-timeout 180 broker")
+    assert up < amb.indice("up -d --no-build arquivador")
+    assert up < amb.indice("network connect plataforma_net-mcp hermes-agent")
 
 
 def test_gestor_nao_saudavel_aborta_com_log_sem_subir_a_casa(amb: Ambiente) -> None:

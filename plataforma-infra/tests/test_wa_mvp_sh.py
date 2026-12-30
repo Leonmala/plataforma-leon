@@ -39,6 +39,7 @@ cont() {
 if [ "$1" = compose ]; then
   if [ "${2:-}" = version ]; then echo "${FAKE_COMPOSE_VERSAO:-2.29.7}"; exit 0; fi
   shift 7
+  if [ "${1:-}" = "--profile" ]; then shift 2; fi
   sub="$1"
   shift
   case "$sub" in
@@ -70,6 +71,8 @@ if [ "$1" = compose ]; then
     ps)
       if [ "${1:-}" = "-q" ]; then
         echo cid-broker
+      elif [ "${1:-}" = "--services" ]; then
+        echo arquivador
       else
         echo "NAME STATUS"
         echo "plataforma-broker-1 Up (healthy)"
@@ -83,11 +86,22 @@ case "$1 ${2:-}" in
   "volume inspect") exit "${FAKE_VOLUME_RC:-0}" ;;
   "volume create") exit 0 ;;
   "network inspect")
-    case "${*: -1}" in
-      *net-ingest) echo "${FAKE_REDE_SUBNET_INGEST:-10.231.11.0/24 }" ;;
-      *) echo "${FAKE_REDE_SUBNET:-10.231.10.0/24 }" ;;
+    r="${*: -1}"
+    case "$*" in
+      *Containers*) echo "${FAKE_OCUPANTES:-}"; exit 0 ;;
+      *IPAM*)
+        case "$r" in
+          *net-mcp) o=10 ;; *net-ingest) o=11 ;;
+          *net-aprov) o=12 ;; *net-casa) o=13 ;; *) o=99 ;;
+        esac
+        if [ "${r#plataforma_}" = "${FAKE_REDE_VELHA:-}" ]; then
+          echo "10.231.$o.0/24| "
+        else
+          echo "10.231.$o.0/24|10.231.$o.128/25 "
+        fi
+        exit 0 ;;
     esac
-    exit 0 ;;
+    exit 1 ;;
   "network disconnect") exit 0 ;;
   "network connect")
     if [ -n "${FAKE_CONNECT_ERRO:-}" ]; then echo "$FAKE_CONNECT_ERRO" >&2; exit 1; fi
@@ -187,6 +201,7 @@ def amb(tmp_path: Path) -> Ambiente:
     shutil.copy(RAIZ / ".gitignore", raiz / ".gitignore")
     shutil.copy(INFRA / "compose.yaml", infra / "compose.yaml")
     shutil.copy(INFRA / "deploy" / "wa-mvp.sh", infra / "deploy" / "wa-mvp.sh")
+    shutil.copy(INFRA / "deploy" / "redes.sh", infra / "deploy" / "redes.sh")
     shutil.copytree(INFRA / "deploy" / "politicas", infra / "deploy" / "politicas")
     subprocess.run(["git", "init", "-q", str(raiz)], check=True, capture_output=True, timeout=30)
 
@@ -498,7 +513,7 @@ def test_network_connect_outro_erro_falha(amb: Ambiente) -> None:
 
 
 def test_rede_net_mcp_antiga_desconecta_o_hermes_antes_do_up(amb: Ambiente) -> None:
-    r = amb.rodar(FAKE_REDE_SUBNET="172.20.0.0/16 ")
+    r = amb.rodar(FAKE_REDE_VELHA="net-mcp")
     assert r.returncode == 0, saida(r)
     d = amb.indice("network disconnect -f plataforma_net-mcp hermes-agent")
     baixa = amb.indice(" down --remove-orphans", d)
@@ -507,12 +522,21 @@ def test_rede_net_mcp_antiga_desconecta_o_hermes_antes_do_up(amb: Ambiente) -> N
 
 def test_rede_net_ingest_antiga_derruba_o_projeto_sem_apagar_volumes(amb: Ambiente) -> None:
     """Caso real do host (pedido 002): net-ingest da fase 0 sem sub-rede fixa, ainda usada pelo arquivador."""
-    r = amb.rodar(FAKE_REDE_SUBNET_INGEST="172.27.0.0/16 ")
+    r = amb.rodar(FAKE_REDE_VELHA="net-ingest")
     assert r.returncode == 0, saida(r)
     baixa = amb.indice(" down --remove-orphans")
     assert baixa < amb.indice("up -d --build --force-recreate --wait")
     descidas = [ln for ln in amb.linhas() if " down" in ln]
     assert descidas and not any(" -v" in ln or "--volumes" in ln for ln in descidas)
+
+
+def test_caso_do_host_ip_fixo_do_broker_ocupado_recria_as_redes(amb: Ambiente) -> None:
+    """pedido 008: com o broker parado, o arquivador pegou 10.231.11.2 (IP fixo do broker na net-ingest)."""
+    r = amb.rodar(FAKE_OCUPANTES="plataforma-arquivador-1=10.231.11.2/24")
+    assert r.returncode == 0, saida(r)
+    baixa = amb.indice(" down --remove-orphans")
+    up = amb.indice("up -d --build --force-recreate --wait", baixa)
+    assert up < amb.indice("up -d --no-build arquivador")
 
 
 def test_rede_net_mcp_nova_nao_desconecta(amb: Ambiente) -> None:
@@ -527,6 +551,15 @@ def test_broker_que_nao_fica_saudavel_aborta_antes_dos_tokens(amb: Ambiente) -> 
     assert r.returncode == 1 and "broker" in r.stderr, saida(r)
     assert "broker: erro de partida" in r.stdout
     assert not any("token emitir" in ln for ln in amb.linhas())
+
+
+def test_broker_que_falha_depois_de_recriar_as_redes_devolve_o_que_derrubou(amb: Ambiente) -> None:
+    """G10 #34 (DeepSeek): sem isso o projeto ficava parado e o Hermes fora da net-mcp."""
+    r = amb.rodar(FAKE_UP_BROKER_RC="1", FAKE_REDE_VELHA="net-ingest")
+    assert r.returncode == 1 and "broker" in r.stderr, saida(r)
+    up = amb.indice("--wait-timeout 180 broker")
+    assert up < amb.indice("up -d --no-build arquivador")
+    assert up < amb.indice("network connect plataforma_net-mcp hermes-agent")
 
 
 def test_mostra_o_codigo_e_a_instrucao(amb: Ambiente) -> None:

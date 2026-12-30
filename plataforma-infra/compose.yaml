@@ -310,24 +310,27 @@ services:
       retries: 3
 
 networks:
+  # Redes com IP fixo (net-mcp, net-casa, net-ingest, net-aprov): `ip_range` na metade de cima (.128/25) é a faixa
+  # dos IPs DINÂMICOS; os fixos ficam em .2-.127 e nenhum container sem IP fixo consegue tomá-los (pedido 008:
+  # "Address already in use"). Lista espelhada em deploy/redes.sh, que recria redes antigas sem a faixa.
   net-mcp:  # hermes-operadores↔broker (8700) e casa-gestor (status 8710); no MVP o hermes-agent também entra
     internal: true
     ipam:
-      config: [{subnet: 10.231.10.0/24}]
+      config: [{subnet: 10.231.10.0/24, ip_range: 10.231.10.128/25}]
   net-casa:  # casa-gestor↔broker: só o /admin do broker (8703); nunca na net-mcp
     internal: true
     ipam:
-      config: [{subnet: 10.231.13.0/24}]
+      config: [{subnet: 10.231.13.0/24, ip_range: 10.231.13.128/25}]
   net-ingest:  # arquivador↔broker
     internal: true
     ipam:
-      config: [{subnet: 10.231.11.0/24}]
+      config: [{subnet: 10.231.11.0/24, ip_range: 10.231.11.128/25}]
   net-ingest-midia:  # midia-worker↔broker
     internal: true
   net-aprov:  # broker (/interno 8702) ↔ verificador (8800) ↔ mensageiro (8801): aprovação pelo JID, sem internet
     internal: true
     ipam:
-      config: [{subnet: 10.231.12.0/24}]
+      config: [{subnet: 10.231.12.0/24, ip_range: 10.231.12.128/25}]
   egress-broker:  # broker↔egress-proxy
     internal: true
     ipam:

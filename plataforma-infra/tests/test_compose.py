@@ -500,7 +500,7 @@ def test_net_aprov_interna_com_subrede_e_ips_fixos(
 ) -> None:
     rede = compose["networks"]["net-aprov"]
     assert rede["internal"] is True
-    assert rede["ipam"]["config"] == [{"subnet": "10.231.12.0/24"}]
+    assert rede["ipam"]["config"] == [{"subnet": "10.231.12.0/24", "ip_range": "10.231.12.128/25"}]
     assert "net-interno" not in compose["networks"]
     for nome, ip in IPS_APROV.items():
         assert _ip_na_rede(servicos, nome, "net-aprov") == ip, nome
@@ -664,7 +664,9 @@ def test_casa_gestor_status_so_no_ip_da_net_mcp_e_admin_so_na_net_casa(
 
 def test_net_casa_interna_com_subrede_fixa(compose: dict[str, Any]) -> None:
     assert compose["networks"]["net-casa"]["internal"] is True
-    assert compose["networks"]["net-casa"]["ipam"]["config"] == [{"subnet": "10.231.13.0/24"}]
+    assert compose["networks"]["net-casa"]["ipam"]["config"] == [
+        {"subnet": "10.231.13.0/24", "ip_range": "10.231.13.128/25"}
+    ]
     assert compose["networks"]["egress-casa-gestor"]["ipam"]["config"] == [{"subnet": "10.231.6.0/24"}]
 
 

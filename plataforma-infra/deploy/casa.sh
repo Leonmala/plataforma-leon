@@ -62,6 +62,9 @@ uso() {
 DC=(docker compose -p "$PROJETO" --project-directory "$INFRA" -f "$COMPOSE")
 dc() { "${DC[@]}" "$@"; }
 
+# shellcheck source=redes.sh
+source "$AQUI/redes.sh"
+
 # Container descartável (imagem do compose, já fixada por digest) como root, sem rede, só com as capabilities de
 # chown/gravar: os serviços têm cap_drop ALL e não conseguem acertar o dono do próprio volume. Stdin vai para o script.
 aux() {
@@ -257,11 +260,14 @@ apagar_origens() {
 
 subir_broker() {
   passo 5 "Recriando o broker (tokens e políticas são lidos só na partida; /admin na net-casa)"
+  reconciliar_redes
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
+    religar_apos_redes
     erro "o broker não ficou saudável (últimas linhas do log acima)."
   fi
   info "broker saudável"
+  religar_apos_redes
 }
 
 subir_gestor() {
