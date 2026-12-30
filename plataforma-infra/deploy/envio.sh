@@ -33,6 +33,8 @@ VOL_VERIFICADOR="${PROJETO}_verificador-dados"
 VOL_MENSAGEIRO="${PROJETO}_mensageiro-sessao"
 REDE_APROV="${PROJETO}_net-aprov"
 SUBREDE_APROV="10.231.12.0/24"
+# shellcheck disable=SC2034 # usado por ips-fixos.sh (carregado logo abaixo)
+HERMES="${HERMES_CONTAINER:-hermes-agent}" # Hermes da Marina: o liberar_ips_fixos pode desconectá-lo da net-mcp
 ROTACIONAR_TOKENS="${ROTACIONAR_TOKENS:-0}"
 COM_CHIP=0
 IMAGEM_AUX=""
@@ -46,6 +48,7 @@ erro() {
 
 DC=(docker compose -p "$PROJETO" --project-directory "$INFRA" -f "$COMPOSE")
 dc() { "${DC[@]}" "$@"; }
+source "$AQUI/ips-fixos.sh"
 
 # Container descartável (imagem do compose, já fixada por digest) como root, sem rede, só com as capabilities de
 # chown/gravar: os serviços têm cap_drop ALL e não conseguem acertar o dono do próprio volume. Stdin vai para o script.
@@ -154,7 +157,7 @@ gerar_tokens() {
 }
 
 copiar_politica() {
-  passo 4 "Copiando a política do mkt-powerdente (com escrita) para o broker"
+  passo 4 "Copiando a política do mkt-powerdente para o broker"
   aux "$VOL_BROKER" 'mkdir -p /d/politicas && cat > /d/politicas/mkt-powerdente.yaml &&
     chown -R 10001:10001 /d/politicas && chmod 0750 /d/politicas && chmod 0640 /d/politicas/mkt-powerdente.yaml' \
     <"$POLITICA" || erro "não consegui gravar a política no volume do broker."
@@ -163,6 +166,8 @@ copiar_politica() {
 
 subir_broker() {
   passo 5 "Recriando o broker (política e tokens são lidos só na partida)"
+  liberar_ips_fixos
+  ja_subiu broker
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
     erro "o broker não ficou saudável (últimas linhas do log acima)."
@@ -172,6 +177,7 @@ subir_broker() {
 
 subir_verificador() {
   passo 6 "Subindo o verificador"
+  ja_subiu verificador
   local faltam=()
   for chave in GRUPO_APROVACOES LEON_LID CHIP_JIDS; do
     [ -n "$(valor_env "$chave")" ] || faltam+=("$chave")
@@ -228,6 +234,9 @@ main() {
   copiar_politica
   subir_broker
   subir_verificador
+  # o arquivador (e outros que o liberar_ips_fixos tirou do IP fixo) volta; o Hermes volta ao IP 10.231.10.10
+  religar_liberados
+  [ "$HERMES_DESCONECTADO" -eq 0 ] || conectar_hermes_mcp
   subir_mensageiro
   resumo
 }

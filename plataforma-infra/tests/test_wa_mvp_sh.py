@@ -36,6 +36,10 @@ cont() {
   echo "$n" > "$f"
   echo "$n"
 }
+rede_ocupantes() {
+  [ -f "$ESTADO/redes/$1" ] || return 1
+  cat "$ESTADO/redes/$1"
+}
 if [ "$1" = compose ]; then
   if [ "${2:-}" = version ]; then echo "${FAKE_COMPOSE_VERSAO:-2.29.7}"; exit 0; fi
   shift 7
@@ -83,27 +87,27 @@ case "$1 ${2:-}" in
   "volume inspect") exit "${FAKE_VOLUME_RC:-0}" ;;
   "volume create") exit 0 ;;
   "network inspect")
+    case "$*" in
+      *Containers*) rede_ocupantes "${*: -1}"; exit $? ;;
+    esac
     case "${*: -1}" in
       *net-ingest) echo "${FAKE_REDE_SUBNET_INGEST:-10.231.11.0/24 }" ;;
       *) echo "${FAKE_REDE_SUBNET:-10.231.10.0/24 }" ;;
     esac
     exit 0 ;;
-  "network disconnect") exit 0 ;;
+  "network disconnect") sed -i "/^${*: -1} /d" "$ESTADO/redes/${*: -2:1}" 2>/dev/null; exit 0 ;;
   "network connect")
     if [ -n "${FAKE_CONNECT_ERRO:-}" ]; then echo "$FAKE_CONNECT_ERRO" >&2; exit 1; fi
-    exit 0 ;;
+    ip=""; [ "$3" = "--ip" ] && ip="$4"
+    mkdir -p "$ESTADO/redes"
+    echo "${*: -1} ${ip:-172.20.0.9}/24" >> "$ESTADO/redes/${*: -2:1}"; exit 0 ;;
+  "rm -f") sed -i "/^$3 /d" "$ESTADO"/redes/* 2>/dev/null; exit 0 ;;
   "inspect -f")
     case "$3" in
       "{{.State.Running}}")
         [ -z "${FAKE_SEM_HERMES:-}" ] || exit 1
         echo "${FAKE_HERMES_RODANDO:-true}"; exit 0 ;;
-      "{{json .NetworkSettings.Networks}}")
-        if [ -n "${FAKE_JA_CONECTADO:-}" ]; then
-          echo '{"bridge":{},"plataforma_net-mcp":{}}'
-        else
-          echo '{"bridge":{}}'
-        fi
-        exit 0 ;;
+      *com.docker.compose.project*) cat "$ESTADO/containers/$4" 2>/dev/null || echo " "; exit 0 ;;
       *IPAddress*) echo "${FAKE_IP_BROKER:-10.231.10.2}"; exit 0 ;;
     esac ;;
   "run --rm")
@@ -174,6 +178,21 @@ class Ambiente:
     def volume(self, nome: str) -> Path:
         return self.estado / "vol" / nome
 
+    def rede(self, nome: str) -> None:
+        (self.estado / "redes").mkdir(exist_ok=True)
+        (self.estado / "redes" / nome).touch()
+
+    def ocupa(self, rede: str, nome: str, ip: str) -> None:
+        """Container `nome` com o IP `ip` na rede (o que `docker network inspect` mostra)."""
+        self.rede(rede)
+        with (self.estado / "redes" / rede).open("a") as f:
+            f.write(f"{nome} {ip}/24\n")
+
+    def rotula(self, nome: str, servico: str) -> None:
+        """Rótulos do compose do projeto plataforma no container `nome`."""
+        (self.estado / "containers").mkdir(exist_ok=True)
+        (self.estado / "containers" / nome).write_text(f"plataforma {servico}\n")
+
     @property
     def env_arq(self) -> Path:
         return self.raiz / "plataforma-infra" / ".env"
@@ -187,6 +206,7 @@ def amb(tmp_path: Path) -> Ambiente:
     shutil.copy(RAIZ / ".gitignore", raiz / ".gitignore")
     shutil.copy(INFRA / "compose.yaml", infra / "compose.yaml")
     shutil.copy(INFRA / "deploy" / "wa-mvp.sh", infra / "deploy" / "wa-mvp.sh")
+    shutil.copy(INFRA / "deploy" / "ips-fixos.sh", infra / "deploy" / "ips-fixos.sh")
     shutil.copytree(INFRA / "deploy" / "politicas", infra / "deploy" / "politicas")
     subprocess.run(["git", "init", "-q", str(raiz)], check=True, capture_output=True, timeout=30)
 
@@ -355,7 +375,7 @@ def test_ordem_dos_passos(amb: Ambiente) -> None:
         amb.indice("token emitir mkt-powerdente", i),
         amb.indice("exec -i hermes-agent sh -c", i),
     )
-    i = amb.indice("network connect plataforma_net-mcp hermes-agent", i)
+    i = amb.indice("network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent", i)
     i = amb.indice("up -d --build --force-recreate arquivador", i)
     i = amb.indice("logs -f", i)
     amb.indice(" ps", i)
@@ -466,7 +486,8 @@ def test_falha_ao_emitir_token_de_ingest_aborta(amb: Ambiente) -> None:
 def test_network_connect_e_mostra_o_ip_do_broker(amb: Ambiente) -> None:
     r = amb.rodar()
     assert r.returncode == 0, saida(r)
-    assert sum("network connect plataforma_net-mcp hermes-agent" in ln for ln in amb.linhas()) == 1
+    esperada = "network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent"
+    assert sum(esperada in ln for ln in amb.linhas()) == 1
     assert "10.231.10.2" in r.stdout and "8700" in r.stdout
 
 
@@ -474,13 +495,14 @@ def test_hermes_agent_so_entra_na_net_mcp(amb: Ambiente) -> None:
     """Nunca na net-ingest nem nas redes de egress: sem alcance ao ingest nem à internet por dentro."""
     assert amb.rodar().returncode == 0
     conexoes = [ln for ln in amb.linhas() if "network connect" in ln]
-    assert conexoes == ["docker network connect plataforma_net-mcp hermes-agent"]
+    assert conexoes == ["docker network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent"]
 
 
 def test_network_connect_idempotente_ja_conectado_nao_chama(amb: Ambiente) -> None:
-    r = amb.rodar(FAKE_JA_CONECTADO="1")
+    amb.ocupa("plataforma_net-mcp", "hermes-agent", "10.231.10.10")
+    r = amb.rodar()
     assert r.returncode == 0, saida(r)
-    assert not any("network connect" in ln for ln in amb.linhas())
+    assert not any("network connect" in ln or "network disconnect" in ln for ln in amb.linhas())
     assert "já estava conectado" in r.stdout
 
 
@@ -600,5 +622,16 @@ def test_nome_do_container_do_hermes_por_variavel(amb: Ambiente) -> None:
     assert r.returncode == 0, saida(r)
     assert amb.indice(f"inspect -f {{{{.State.Running}}}} {nome}") >= 0
     assert amb.indice(f"exec -i {nome} sh -c") >= 0
-    assert amb.indice(f"network connect plataforma_net-mcp {nome}") >= 0
+    assert amb.indice(f"network connect --ip 10.231.10.10 plataforma_net-mcp {nome}") >= 0
     assert not any(ln.endswith(" hermes-agent") for ln in amb.linhas())
+
+
+def test_arquivador_no_ip_fixo_do_broker_sai_antes_do_up_e_volta_depois(amb: Ambiente) -> None:
+    amb.ocupa("plataforma_net-ingest", "plataforma-arquivador-1", "10.231.11.2")
+    amb.rotula("plataforma-arquivador-1", "arquivador")
+    r = amb.rodar()
+    assert r.returncode == 0, saida(r)
+    i_broker = amb.indice("--wait-timeout 180 broker")
+    assert amb.indice("docker rm -f plataforma-arquivador-1") < i_broker
+    i_religa = amb.indice("up -d --no-build arquivador", i_broker)
+    assert amb.indice("up -d --build --force-recreate arquivador", i_religa) > i_religa

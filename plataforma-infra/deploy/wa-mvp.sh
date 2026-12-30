@@ -59,6 +59,7 @@ trap limpar EXIT
 
 DC=(docker compose -p "$PROJETO" --project-directory "$INFRA" -f "$COMPOSE")
 dc() { "${DC[@]}" "$@"; }
+source "$AQUI/ips-fixos.sh"
 
 # Container descartável (imagem do compose, já fixada por digest) como root, sem rede, só com as capabilities de
 # chown/gravar: os serviços têm cap_drop ALL e não conseguem acertar o dono do próprio volume. Stdin vai para o script.
@@ -154,6 +155,8 @@ subir_broker() {
     docker network disconnect -f "$REDE_MCP" "$HERMES" >/dev/null 2>&1 || true
     dc down --remove-orphans || erro "não consegui derrubar o projeto para recriar as redes."
   fi
+  liberar_ips_fixos
+  ja_subiu broker
   # force-recreate: a política é lida só na partida do broker.
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
@@ -161,6 +164,7 @@ subir_broker() {
   fi
   # recriar redes pode ter parado os outros containers do projeto: garante todos de pé (sem rebuild)
   dc up -d --no-build "${OUTROS_SERVICOS[@]}" || erro "não consegui subir os demais serviços do projeto."
+  religar_liberados
   info "broker saudável"
 }
 
@@ -198,20 +202,9 @@ exec hermes -p mkt-powerdente config set BROKER_TOKEN "$T"' >/dev/null 2>&1 || r
 }
 
 conectar_hermes() {
-  passo 8 "Conectando o $HERMES à rede net-mcp"
-  local redes saida ip
-  redes="$(docker inspect -f '{{json .NetworkSettings.Networks}}' "$HERMES" 2>/dev/null || true)"
-  if [[ "$redes" == *"\"$REDE_MCP\""* ]]; then
-    info "já estava conectado"
-  elif ! saida="$(docker network connect "$REDE_MCP" "$HERMES" 2>&1)"; then
-    if [[ "$saida" == *"already exists"* ]]; then
-      info "já estava conectado"
-    else
-      erro "docker network connect falhou: $saida"
-    fi
-  else
-    info "conectado"
-  fi
+  passo 8 "Conectando o $HERMES à rede net-mcp (IP fixo 10.231.10.10)"
+  conectar_hermes_mcp
+  local ip
   ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$REDE_MCP\").IPAddress}}" "$(dc ps -q broker)" 2>/dev/null || true)"
   [ -n "$ip" ] || erro "não achei o IP do broker na net-mcp."
   info "IP do broker na net-mcp: $ip -> no Hermes use http://$ip:$PORTA_MCP/mcp"

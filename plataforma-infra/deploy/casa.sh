@@ -35,7 +35,6 @@ PROJETO="plataforma"
 VOL_BROKER="${PROJETO}_broker-dados"
 VOL_GESTOR="${PROJETO}_casa-gestor"
 VOL_CASA="${PROJETO}_casa-hermes"
-REDE_MCP="${PROJETO}_net-mcp"
 HERMES="${HERMES_CONTAINER:-hermes-agent}" # nome real do container do Hermes da Marina
 ROTACIONAR_TOKENS="${ROTACIONAR_TOKENS:-0}"
 ESPERA_STATUS="${CASA_ESPERA_STATUS_S:-240}"
@@ -61,6 +60,7 @@ uso() {
 
 DC=(docker compose -p "$PROJETO" --project-directory "$INFRA" -f "$COMPOSE")
 dc() { "${DC[@]}" "$@"; }
+source "$AQUI/ips-fixos.sh"
 
 # Container descartável (imagem do compose, já fixada por digest) como root, sem rede, só com as capabilities de
 # chown/gravar: os serviços têm cap_drop ALL e não conseguem acertar o dono do próprio volume. Stdin vai para o script.
@@ -257,6 +257,8 @@ apagar_origens() {
 
 subir_broker() {
   passo 5 "Recriando o broker (tokens e políticas são lidos só na partida; /admin na net-casa)"
+  liberar_ips_fixos
+  ja_subiu broker
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 broker; then
     dc logs --no-color --tail 40 broker || true
     erro "o broker não ficou saudável (últimas linhas do log acima)."
@@ -266,6 +268,7 @@ subir_broker() {
 
 subir_gestor() {
   passo 6 "Recriando o casa-gestor"
+  ja_subiu casa-gestor
   if ! dc up -d --build --force-recreate --wait --wait-timeout 180 casa-gestor; then
     dc logs --no-color --tail 40 casa-gestor || true
     erro "o casa-gestor não ficou saudável (últimas linhas do log acima)."
@@ -275,6 +278,7 @@ subir_gestor() {
 
 subir_casa() {
   passo 7 "Subindo o hermes-operadores"
+  ja_subiu hermes-operadores
   # sem --wait: o gateway só fica saudável depois do 1º ciclo do gestor (que cria os perfis); o status confere
   if ! dc up -d --build hermes-operadores; then
     dc logs --no-color --tail 40 hermes-operadores || true
@@ -293,16 +297,7 @@ case "$T" in -*) exit 5 ;; esac
 exec hermes -p marina config set CASA_STATUS_TOKEN "$T"' >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 0 ] || erro "não consegui gravar o token de status no perfil marina do $HERMES (rc=$rc)."
   info "CASA_STATUS_TOKEN gravado no perfil marina (não exibido)"
-  local redes saida
-  redes="$(docker inspect -f '{{json .NetworkSettings.Networks}}' "$HERMES" 2>/dev/null || true)"
-  if [[ "$redes" == *"\"$REDE_MCP\""* ]]; then
-    info "$HERMES já estava na net-mcp"
-  elif ! saida="$(docker network connect "$REDE_MCP" "$HERMES" 2>&1)"; then
-    [[ "$saida" == *"already exists"* ]] || erro "docker network connect falhou: $saida"
-    info "$HERMES já estava na net-mcp"
-  else
-    info "$HERMES conectado à net-mcp"
-  fi
+  conectar_hermes_mcp
 }
 
 # O status é consultado DENTRO do gestor (ele lê o próprio token); o valor do token não sai de lá.
@@ -337,6 +332,7 @@ main() {
   subir_broker
   subir_gestor
   subir_casa
+  religar_liberados
   gravar_token_status
   esperar_status
   resumo

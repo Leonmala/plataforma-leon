@@ -699,3 +699,52 @@ def test_dockerignore_da_casa_so_deixa_entrar_o_pacote_e_o_dockerfile() -> None:
     ]
     assert linhas[0] == "*"
     assert {ln[1:] for ln in linhas if ln.startswith("!")} == {"casa/Dockerfile", "src/casa_agentes/"}
+
+
+# --- IPs fixos (deploy/ips-fixos.sh): a tabela do script é a mesma do compose (+ o Hermes externo)
+IPS_FIXOS_SH = COMPOSE.parent / "deploy" / "ips-fixos.sh"
+REDES_COM_IP_FIXO = {"net-mcp", "net-ingest", "net-aprov", "net-casa"}
+HERMES_EXTERNO = ("net-mcp", "10.231.10.10", "@hermes")
+
+
+def _tabela_ips_fixos() -> list[tuple[str, str, str]]:
+    texto = IPS_FIXOS_SH.read_text()
+    return re.findall(r'^\s*"(net-[a-z]+) (\d+\.\d+\.\d+\.\d+) ([@a-z-]+)"\s*$', texto, re.MULTILINE)
+
+
+def _ips_do_compose(servicos: dict[str, dict[str, Any]]) -> set[tuple[str, str, str]]:
+    achados: set[tuple[str, str, str]] = set()
+    for nome, s in servicos.items():
+        redes = s.get("networks")
+        if not isinstance(redes, dict):
+            continue
+        for rede, cfg in redes.items():
+            if rede in REDES_COM_IP_FIXO and isinstance(cfg, dict) and "ipv4_address" in cfg:
+                achados.add((rede, str(cfg["ipv4_address"]), nome))
+    return achados
+
+
+def test_todo_servico_nas_redes_com_ip_fixo_tem_ipv4_address(servicos: dict[str, dict[str, Any]]) -> None:
+    for nome, s in servicos.items():
+        for rede in redes_do(s) & REDES_COM_IP_FIXO:
+            cfg = s["networks"].get(rede) if isinstance(s["networks"], dict) else None
+            assert isinstance(cfg, dict) and "ipv4_address" in cfg, (nome, rede)
+
+
+def test_arquivador_e_hermes_operadores_com_ip_fixo_proprio(servicos: dict[str, dict[str, Any]]) -> None:
+    assert _ip_na_rede(servicos, "arquivador", "net-ingest") == "10.231.11.3"
+    assert _ip_na_rede(servicos, "hermes-operadores", "net-mcp") == "10.231.10.4"
+    assert redes_do(servicos["arquivador"]) == {"net-ingest", "egress-arquivador"}
+    assert redes_do(servicos["hermes-operadores"]) == {"net-mcp", "egress-hermes-operadores"}
+
+
+def test_tabela_do_ips_fixos_bate_com_os_ips_do_compose(servicos: dict[str, dict[str, Any]]) -> None:
+    tabela = _tabela_ips_fixos()
+    assert len(tabela) == len(set(tabela)), tabela
+    assert set(tabela) == _ips_do_compose(servicos) | {HERMES_EXTERNO}
+
+
+def test_ips_fixos_sao_unicos_por_rede_na_tabela() -> None:
+    for rede in REDES_COM_IP_FIXO:
+        ips = [ip for r, ip, _dono in _tabela_ips_fixos() if r == rede]
+        assert ips and len(ips) == len(set(ips)), rede

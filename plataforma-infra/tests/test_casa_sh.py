@@ -30,10 +30,16 @@ BOT_MKT = "123456789:" + "B" * 35
 BOT_SUP = "555666777:" + "C" * 35
 DONO = "987654321"
 STATUS_FALSO = '{"agentes": [], "commit_aplicado": null, "marca": "status-falso"}'
+REDE_MCP = "plataforma_net-mcp"
+REDE_CASA = "plataforma_net-casa"
 
 FALSO_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$CHAMADAS"
 BINFAKE="$(cd "$(dirname "$0")" && pwd)"
+rede_ocupantes() {
+  [ -f "$ESTADO/redes/$1" ] || return 1
+  cat "$ESTADO/redes/$1"
+}
 cont() {
   local f="$ESTADO/n-$1" n=0
   [ ! -f "$f" ] || n="$(cat "$f")"
@@ -68,14 +74,20 @@ fi
 case "$1 ${2:-}" in
   "volume inspect") exit "${FAKE_VOLUME_RC:-0}" ;;
   "volume create") exit 0 ;;
-  "network connect") exit "${FAKE_CONNECT_RC:-0}" ;;
+  "network inspect") rede_ocupantes "${*: -1}"; exit $? ;;
+  "network disconnect") sed -i "/^${*: -1} /d" "$ESTADO/redes/${*: -2:1}" 2>/dev/null; exit 0 ;;
+  "network connect")
+    ip=""; [ "$3" = "--ip" ] && ip="$4"
+    mkdir -p "$ESTADO/redes"
+    echo "${*: -1} ${ip:-172.20.0.9}/24" >> "$ESTADO/redes/${*: -2:1}"; exit 0 ;;
+  "rm -f") sed -i "/^$3 /d" "$ESTADO"/redes/* 2>/dev/null; exit 0 ;;
   "inspect -f")
     case "$3" in
       *State.Running*)
         [ -z "${FAKE_SEM_HERMES:-}" ] || exit 1
         echo "${FAKE_HERMES_RODANDO:-true}"
         exit 0 ;;
-      *Networks*) echo "${FAKE_REDES:-{\}}"; exit 0 ;;
+      *com.docker.compose.project*) cat "$ESTADO/containers/$4" 2>/dev/null || echo " "; exit 0 ;;
     esac ;;
   "exec -i")
     # `docker exec -i <container> sh -c <script>`: roda o script de verdade com o `hermes` falso no PATH
@@ -165,6 +177,21 @@ class Ambiente:
     def marina_token(self) -> str:
         return (self.estado / "marina-token").read_text()
 
+    def rede(self, nome: str) -> None:
+        (self.estado / "redes").mkdir(exist_ok=True)
+        (self.estado / "redes" / nome).touch()
+
+    def ocupa(self, rede: str, nome: str, ip: str) -> None:
+        """Container `nome` com o IP `ip` na rede (o que `docker network inspect` mostra)."""
+        self.rede(rede)
+        with (self.estado / "redes" / rede).open("a") as f:
+            f.write(f"{nome} {ip}/24\n")
+
+    def rotula(self, nome: str, servico: str) -> None:
+        """Rótulos do compose do projeto plataforma no container `nome`."""
+        (self.estado / "containers").mkdir(exist_ok=True)
+        (self.estado / "containers" / nome).write_text(f"plataforma {servico}\n")
+
 
 @pytest.fixture
 def amb(tmp_path: Path) -> Ambiente:
@@ -173,6 +200,7 @@ def amb(tmp_path: Path) -> Ambiente:
     (infra / "deploy").mkdir(parents=True)
     shutil.copy(INFRA / "compose.yaml", infra / "compose.yaml")
     shutil.copy(INFRA / "deploy" / "casa.sh", infra / "deploy" / "casa.sh")
+    shutil.copy(INFRA / "deploy" / "ips-fixos.sh", infra / "deploy" / "ips-fixos.sh")
     binarios = tmp_path / "bin"
     binarios.mkdir()
     corpos = (
@@ -306,7 +334,7 @@ def test_fluxo_completo_tokens_segredos_e_ordem(amb: Ambiente) -> None:
     # saída: só o ps e o status (campos fixos)
     assert "plataforma-casa-gestor-1 Up (healthy)" in r.stdout
     assert f"status: {STATUS_FALSO}" in r.stdout
-    assert amb.teve("network connect plataforma_net-mcp hermes-agent")
+    assert amb.teve("network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent")
 
 
 def test_chown_com_o_uid_da_casa_e_do_broker(amb: Ambiente) -> None:
@@ -337,14 +365,16 @@ def test_hermes_container_vem_do_ambiente(amb: Ambiente) -> None:
     r = amb.rodar(*completo(amb), HERMES_CONTAINER="meu-hermes")
     assert r.returncode == 0, saida(r)
     assert amb.teve("docker exec -i meu-hermes sh -c")
-    assert amb.teve("network connect plataforma_net-mcp meu-hermes")
+    assert amb.teve("network connect --ip 10.231.10.10 plataforma_net-mcp meu-hermes")
     assert not amb.teve("hermes-agent")
 
 
-def test_hermes_ja_na_net_mcp_nao_reconecta(amb: Ambiente) -> None:
-    r = amb.rodar(*completo(amb), FAKE_REDES='{"plataforma_net-mcp":{}}')
+def test_hermes_ja_no_ip_fixo_da_net_mcp_nao_e_mexido(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.10")
+    r = amb.rodar(*completo(amb))
     assert r.returncode == 0, saida(r)
-    assert not amb.teve("network connect")
+    assert not amb.teve("network connect") and not amb.teve("network disconnect")
+    assert "já estava conectado" in r.stdout
 
 
 # --- idempotência e rotação
@@ -552,3 +582,47 @@ def test_origem_que_nao_da_para_apagar_e_avisada(amb: Ambiente) -> None:
         amb.fontes.chmod(0o700)
     assert r.returncode == 1 and "apague-o à mão" in r.stderr, saida(r)
     assert not amb.teve("--wait-timeout"), "o deploy para antes de subir qualquer serviço"
+
+
+# --- IPs fixos (deploy/ips-fixos.sh)
+def test_casa_libera_o_ip_do_gestor_e_o_hermes_operadores_sobe_so_uma_vez(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "plataforma-hermes-operadores-1", "10.231.10.3")
+    amb.rotula("plataforma-hermes-operadores-1", "hermes-operadores")
+    r = amb.rodar(*completo(amb))
+    assert r.returncode == 0, saida(r)
+    assert amb.indice("docker rm -f plataforma-hermes-operadores-1") < amb.indice(
+        "--force-recreate --wait --wait-timeout 180 broker"
+    )
+    sobe = [ln for ln in amb.linhas() if " up " in ln and "hermes-operadores" in ln]
+    assert len(sobe) == 1 and "up -d --build hermes-operadores" in sobe[0], sobe
+    assert not amb.teve("up -d --no-build hermes-operadores")
+
+
+def test_casa_ip_fixo_do_gestor_ocupado_por_estranho_falha_sem_remover(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "container-intruso", "10.231.10.3")
+    r = amb.rodar(*completo(amb))
+    assert r.returncode == 1, saida(r)
+    assert "container-intruso" in r.stderr and "10.231.10.3" in r.stderr
+    assert not amb.teve("docker rm") and not amb.teve("network disconnect")
+    assert not amb.teve("--wait-timeout")
+
+
+def test_casa_dono_certo_no_ip_certo_nao_remove_nem_desconecta(amb: Ambiente) -> None:
+    amb.ocupa(REDE_CASA, "plataforma-broker-1", "10.231.13.2")
+    amb.rotula("plataforma-broker-1", "broker")
+    amb.ocupa(REDE_MCP, "plataforma-casa-gestor-1", "10.231.10.3")
+    amb.rotula("plataforma-casa-gestor-1", "casa-gestor")
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.10")
+    r = amb.rodar(*completo(amb))
+    assert r.returncode == 0, saida(r)
+    assert not amb.teve("docker rm") and not amb.teve("network disconnect")
+    assert not amb.teve("network connect")
+
+
+def test_hermes_com_outro_ip_na_net_mcp_desconecta_e_reconecta_no_ip_fixo(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.77")
+    r = amb.rodar(*completo(amb))
+    assert r.returncode == 0, saida(r)
+    d = amb.indice("network disconnect -f plataforma_net-mcp hermes-agent")
+    assert amb.indice("network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent", d) > d
+    assert (amb.estado / "redes" / REDE_MCP).read_text() == "hermes-agent 10.231.10.10/24\n"

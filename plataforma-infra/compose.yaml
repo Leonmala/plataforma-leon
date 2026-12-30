@@ -131,7 +131,9 @@ services:
     user: "10003:10003"
     depends_on:
       egress-proxy: {condition: service_healthy}
-    networks: [net-ingest, egress-arquivador]
+    networks:
+      net-ingest: {ipv4_address: 10.231.11.3}
+      egress-arquivador: {}
     environment:
       BROKER_INGEST_URL: http://10.231.11.2:8701
       INGEST_TOKEN_FILE: /dados/ingest-token
@@ -223,7 +225,9 @@ services:
     command: [gateway]
     depends_on:
       egress-proxy: {condition: service_healthy}
-    networks: [net-mcp, egress-hermes-operadores]
+    networks:
+      net-mcp: {ipv4_address: 10.231.10.4}
+      egress-hermes-operadores: {}
     environment:
       CASA_DIR: /casa
       HOME: /tmp

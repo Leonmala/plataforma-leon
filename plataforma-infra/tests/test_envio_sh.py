@@ -24,6 +24,8 @@ SCRIPT_REL = Path("plataforma-infra") / "deploy" / "envio.sh"
 VOL_BROKER = "plataforma_broker-dados"
 VOL_VERIF = "plataforma_verificador-dados"
 VOL_MSG = "plataforma_mensageiro-sessao"
+REDE_MCP = "plataforma_net-mcp"
+REDE_INGEST = "plataforma_net-ingest"
 ENV_COMPLETO = (
     "DONO_NUMERO=5511999990000\n"
     "GRUPO_APROVACOES=120363000000000003@g.us\n"
@@ -42,6 +44,10 @@ PARES = {
 FALSO_DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$CHAMADAS"
 BINFAKE="$(cd "$(dirname "$0")" && pwd)"
+rede_ocupantes() {
+  [ -f "$ESTADO/redes/$1" ] || return 1
+  cat "$ESTADO/redes/$1"
+}
 cont() {
   local f="$ESTADO/n-$1" n=0
   [ ! -f "$f" ] || n="$(cat "$f")"
@@ -74,10 +80,23 @@ case "$1 ${2:-}" in
   "volume inspect") exit "${FAKE_VOLUME_RC:-0}" ;;
   "volume create") exit 0 ;;
   "network inspect")
+    case "$*" in
+      *Containers*) rede_ocupantes "${*: -1}"; exit $? ;;
+    esac
     [ -z "${FAKE_SEM_REDE:-}" ] || exit 1
     echo "${FAKE_SUBNET_APROV:-10.231.12.0/24 }"
     exit 0 ;;
   "network rm") exit "${FAKE_REDE_RM_RC:-0}" ;;
+  "network disconnect") sed -i "/^${*: -1} /d" "$ESTADO/redes/${*: -2:1}" 2>/dev/null; exit 0 ;;
+  "network connect")
+    ip=""; [ "$3" = "--ip" ] && ip="$4"
+    mkdir -p "$ESTADO/redes"
+    echo "${*: -1} ${ip:-172.20.0.9}/24" >> "$ESTADO/redes/${*: -2:1}"; exit 0 ;;
+  "rm -f") sed -i "/^$3 /d" "$ESTADO"/redes/* 2>/dev/null; exit 0 ;;
+  "inspect -f")
+    case "$3" in
+      *com.docker.compose.project*) cat "$ESTADO/containers/$4" 2>/dev/null || echo " "; exit 0 ;;
+    esac ;;
   "run --rm")
     n="$(cont run)"
     mapa=""
@@ -155,6 +174,21 @@ class Ambiente:
     def escrever_env(self, texto: str) -> None:
         self.env_arq.write_text(texto)
 
+    def rede(self, nome: str) -> None:
+        (self.estado / "redes").mkdir(exist_ok=True)
+        (self.estado / "redes" / nome).touch()
+
+    def ocupa(self, rede: str, nome: str, ip: str) -> None:
+        """Container `nome` com o IP `ip` na rede (o que `docker network inspect` mostra)."""
+        self.rede(rede)
+        with (self.estado / "redes" / rede).open("a") as f:
+            f.write(f"{nome} {ip}/24\n")
+
+    def rotula(self, nome: str, servico: str) -> None:
+        """Rótulos do compose do projeto plataforma no container `nome`."""
+        (self.estado / "containers").mkdir(exist_ok=True)
+        (self.estado / "containers" / nome).write_text(f"plataforma {servico}\n")
+
 
 @pytest.fixture
 def amb(tmp_path: Path) -> Ambiente:
@@ -164,6 +198,7 @@ def amb(tmp_path: Path) -> Ambiente:
     shutil.copy(RAIZ / ".gitignore", raiz / ".gitignore")
     shutil.copy(INFRA / "compose.yaml", infra / "compose.yaml")
     shutil.copy(INFRA / "deploy" / "envio.sh", infra / "deploy" / "envio.sh")
+    shutil.copy(INFRA / "deploy" / "ips-fixos.sh", infra / "deploy" / "ips-fixos.sh")
     shutil.copytree(INFRA / "deploy" / "politicas", infra / "deploy" / "politicas")
     subprocess.run(["git", "init", "-q", str(raiz)], check=True, capture_output=True, timeout=30)
     binarios = tmp_path / "bin"
@@ -175,7 +210,9 @@ def amb(tmp_path: Path) -> Ambiente:
     estado = tmp_path / "estado"
     estado.mkdir()
     chamadas = tmp_path / "chamadas.txt"
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "ROTACIONAR"))}
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "ROTACIONAR", "HERMES_CONTAINER"))
+    }
     env.update(PATH=f"{binarios}:{os.environ['PATH']}", CHAMADAS=str(chamadas), ESTADO=str(estado))
     a = Ambiente(raiz, estado, chamadas, env)
     a.escrever_env(ENV_COMPLETO)
@@ -396,3 +433,66 @@ def test_falha_ao_gerar_tokens_aborta_antes_de_subir_qualquer_coisa(amb: Ambient
     r = amb.rodar()
     assert r.returncode == 1 and "tokens" in r.stderr, saida(r)
     assert not amb.teve("--wait-timeout")
+
+
+# --- IPs fixos (deploy/ips-fixos.sh): quem ocupa um IP fixo do broker é liberado antes do `up`
+def test_envio_libera_ips_do_broker_religa_o_arquivador_e_reconecta_o_hermes(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.2")
+    amb.ocupa(REDE_INGEST, "plataforma-arquivador-1", "10.231.11.2")
+    amb.rotula("plataforma-arquivador-1", "arquivador")
+    r = amb.rodar()
+    assert r.returncode == 0, saida(r)
+    i_broker = amb.indice("--wait-timeout 180 broker")
+    assert amb.indice("network disconnect -f plataforma_net-mcp hermes-agent") < i_broker
+    assert amb.indice("docker rm -f plataforma-arquivador-1") < i_broker
+    i_religa = amb.indice("up -d --no-build arquivador", i_broker)
+    i_conecta = amb.indice("network connect --ip 10.231.10.10 plataforma_net-mcp hermes-agent", i_religa)
+    assert i_conecta > i_religa
+    assert (amb.estado / "redes" / REDE_MCP).read_text() == "hermes-agent 10.231.10.10/24\n"
+    assert "plataforma-arquivador-1" not in (amb.estado / "redes" / REDE_INGEST).read_text()
+
+
+def test_envio_ip_fixo_ocupado_por_estranho_falha_antes_de_remover_qualquer_coisa(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.2")
+    amb.ocupa(REDE_INGEST, "container-estranho", "10.231.11.2")
+    r = amb.rodar()
+    assert r.returncode == 1, saida(r)
+    assert "container-estranho" in r.stderr and "10.231.11.2" in r.stderr
+    assert not amb.teve("network disconnect") and not amb.teve("docker rm")
+    assert not amb.teve("--wait-timeout"), "nenhum serviço subiu"
+    assert (amb.estado / "redes" / REDE_MCP).read_text() == "hermes-agent 10.231.10.2/24\n"
+
+
+def test_envio_dono_certo_no_ip_certo_nao_remove_nem_desconecta(amb: Ambiente) -> None:
+    amb.ocupa(REDE_MCP, "plataforma-broker-1", "10.231.10.2")
+    amb.rotula("plataforma-broker-1", "broker")
+    amb.ocupa(REDE_INGEST, "plataforma-arquivador-1", "10.231.11.3")
+    amb.rotula("plataforma-arquivador-1", "arquivador")
+    amb.ocupa(REDE_MCP, "hermes-agent", "10.231.10.10")
+    r = amb.rodar()
+    assert r.returncode == 0, saida(r)
+    assert not amb.teve("network disconnect") and not amb.teve("docker rm")
+    assert not amb.teve("network connect")
+
+
+def test_envio_carrega_o_ips_fixos_e_o_texto_da_politica_esta_certo() -> None:
+    arq = INFRA / "deploy" / "ips-fixos.sh"
+    assert arq.is_file() and not os.access(arq, os.X_OK), "não é executável sozinho: é carregado"
+    texto = (INFRA / "deploy" / "envio.sh").read_text()
+    assert 'source "$AQUI/ips-fixos.sh"' in texto
+    assert "(com escrita)" not in texto
+    assert "Copiando a política do mkt-powerdente para o broker" in texto
+
+
+def test_shellcheck_ips_fixos_quando_instalado() -> None:
+    exe = shutil.which("shellcheck")
+    if exe is None:
+        return
+    r = subprocess.run(
+        [exe, "-S", "warning", str(INFRA / "deploy" / "ips-fixos.sh")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert r.returncode == 0, r.stdout
